@@ -21,6 +21,9 @@ spec:
       annotations:
         # Environment is read at start only, so a ConfigMap change has to restart the Pod.
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        {{- with .Values.podAnnotations }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -41,6 +44,10 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "payment-provider.fullname" . }}
+            # After the ConfigMap, so a key in both takes the Secret's value.
+            - secretRef:
+                name: {{ .Values.existingSecret }}
+                optional: true
           startupProbe:
             httpGet:
               path: {{ .Values.probes.startup.path }}

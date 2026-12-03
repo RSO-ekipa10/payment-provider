@@ -14,10 +14,24 @@ replicaCount: 1
 service:
   port: 8080
 
+# More Pod annotations; the pipeline adds checksum/app-env, so the Pods restart when the Secret changes.
+podAnnotations: {}
+
+# The secret settings as environment variables: PROVIDER_API_KEY. The pipeline makes this Secret from the organization
+# secret PAYMENT_PROVIDER_ENV. It is optional, so the chart renders without it, but outside APP_ENV=local the service
+# does not start without the key.
+existingSecret: payment-provider-env
+
 # Non-secret settings, rendered into a ConfigMap (every value a string). README.md describes each key.
 env:
   APP_ENV: production
   LOG_LEVEL: info
+  # Where browsers reach the payment pages; every session's "url" starts with it. In prod the deploy pipeline sets it
+  # from the organization variable PUBLIC_HOST (host-values in ci-cd.yml).
+  PUBLIC_BASE_URL: http://localhost:8080
+  CHECKOUT_TTL_MINUTES: "30"
+  # Sessions the in-memory store keeps at most; 10 000 take about 12 MiB of heap.
+  STORE_CAP: "10000"
   # Drain after SIGTERM: readiness answers 503 and the Pod keeps serving this long before it closes. Together with the
   # 10 seconds a close may take it has to fit into terminationGracePeriodSeconds (30 in the Deployment).
   SHUTDOWN_DELAY_MS: "5000"

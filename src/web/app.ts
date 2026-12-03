@@ -2,12 +2,20 @@ import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import type { Logger as PinoLogger } from "pino";
-import { registerProblemHandlers } from "./problems.js";
+import { apiKeyAuth, isApiRequest } from "./auth.js";
+import type { UseCases } from "./context.js";
+import { frameworkErrorHandler, registerProblemHandlers } from "./problems.js";
+import { registerApiRoutes } from "./routes/api.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import type { HealthChecks } from "./routes/health.js";
 
 export interface WebDeps {
   logger: PinoLogger;
+  useCases: UseCases;
+  /** The one merchant's API key. */
+  apiKey: string;
+  /** Where browsers reach the payment pages, without a trailing slash. */
+  publicBaseUrl: string;
   health: HealthChecks;
 }
 
@@ -28,6 +36,7 @@ export function buildApp(deps: WebDeps): FastifyInstance {
     genReqId: () => randomUUID(),
     exposeHeadRoutes: false,
     bodyLimit: 16 * 1024,
+    frameworkErrors: frameworkErrorHandler,
     // Strict input: no coercion ("100" is not an amount), no silent removal of unknown fields (they are a 400).
     ajv: { customOptions: { allErrors: true, removeAdditional: false, coerceTypes: false, useDefaults: false } },
   });
@@ -43,6 +52,13 @@ export function buildApp(deps: WebDeps): FastifyInstance {
     done();
   });
 
+  // The key guards all of /v1, a path without a route too (401 without the key, 404 with it). The body is read only
+  // after this hook, so a stranger gets the 401 whatever it sends.
+  const authenticate = apiKeyAuth(deps.apiKey);
+  app.addHook("onRequest", async (request) => {
+    if (isApiRequest(request)) await authenticate(request);
+  });
+
   // Every answer: the browser must not guess a content type, and nothing here is worth caching.
   app.addHook("onSend", (_request, reply, payload, done) => {
     reply.header("x-content-type-options", "nosniff");
@@ -52,6 +68,7 @@ export function buildApp(deps: WebDeps): FastifyInstance {
 
   registerProblemHandlers(app);
   registerHealthRoutes(app, deps.health);
+  registerApiRoutes(app, deps.useCases, deps.publicBaseUrl);
 
   return app;
 }
