@@ -1,3 +1,4 @@
+import { EVENT_TYPES } from "../domain/event.js";
 import { CURRENCIES, MAX_AMOUNT, MAX_METADATA_KEYS, MAX_METADATA_LENGTH, MAX_URL_LENGTH, MIN_AMOUNT } from "../domain/input.js";
 
 // JSON schemas of the routes: they check the input and shape the output, after contracts/openapi.yaml. The limits
@@ -53,6 +54,29 @@ const session = {
   },
 } as const;
 
+const nullableDateTime = { type: ["string", "null"], format: "date-time" } as const;
+
+const event = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    type: { type: "string", enum: [...EVENT_TYPES] },
+    created: dateTime,
+    data: { type: "object", properties: { object: { type: "string", enum: ["checkout_session", "payout"] }, id: { type: "string" } } },
+    delivery: {
+      type: "object",
+      properties: {
+        status: { type: "string", enum: ["pending", "delivered", "failed"] },
+        attempts: { type: "integer" },
+        lastStatus: { type: ["integer", "null"] },
+        lastError: { type: ["string", "null"] },
+        lastAttemptAt: nullableDateTime,
+        nextAttemptAt: nullableDateTime,
+      },
+    },
+  },
+} as const;
+
 // Longer ids answer 400 here; past 100 characters the router answers 414 before any schema runs.
 const idParams = { type: "object", required: ["id"], properties: { id: { type: "string", minLength: 1, maxLength: 64 } } } as const;
 
@@ -67,6 +91,7 @@ export const schemas = {
     response: { 200: session, 201: session, ...errorResponses },
   },
   getSession: { params: idParams, response: { 200: session, ...errorResponses } },
+  getEvent: { params: idParams, response: { 200: event, ...errorResponses } },
   // The payment page answers HTML, so no response schema; its id is checked like everywhere else.
   page: { params: idParams },
   health: {

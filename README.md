@@ -31,46 +31,56 @@ payments, not its flows. In short:
   shop's success or cancel URL; a session that already ended shows a `409` page saying how. Every value on the page is
   escaped, it loads nothing from anywhere (`Content-Security-Policy: default-src 'none'`), and no log line holds a
   session's whole id.
+- Every change of a session that the merchant did not make itself becomes a thin webhook to `WEBHOOK_URL`, signed
+  `Provider-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`. A failed delivery is retried after
+  1 s, doubling each time, up to 8 attempts, then given up with an error in the log. The events of one session go out
+  in order. `GET /v1/events/{id}` shows an event and how its delivery is going.
 
 ## Configuration
 
 Settings come from environment variables; the service refuses to start with a clear message when a required one is
 missing or invalid, and never prints a value. In Kubernetes the non-secret ones come from the chart's ConfigMap and the
-secret one from the Secret `payment-provider-env`, which the pipeline makes from the organization secret
+secret ones from the Secret `payment-provider-env`, which the pipeline makes from the organization secret
 `PAYMENT_PROVIDER_ENV`.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
-| `APP_ENV` | `production` | no | `local` lets the key and `PUBLIC_BASE_URL` fall back to local values; every other value requires them |
+| `APP_ENV` | `production` | no | `local` lets the two secrets and `PUBLIC_BASE_URL` fall back to local values; every other value requires them |
 | `PORT` | `8080` | no | HTTP port |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `PROVIDER_API_KEY` | required (a local value when `local`) | **yes** | The one merchant's API key, at least 16 characters; the payments service sends it as its bearer token |
+| `WEBHOOK_SECRET` | required (a local value when `local`) | **yes** | Signs the webhooks, at least 16 characters; the payments service checks the signature with the same value |
+| `WEBHOOK_URL` | `http://payments:8080/v1/webhooks/payment-provider` | no | Where the events are posted (http or https, no query, no user name or password) |
 | `PUBLIC_BASE_URL` | required (`http://localhost:<PORT>` when `local`) | no | Where the buyer's browser reaches the payment pages (through the gateway); every session's `url` starts with it. http or https, no query, no user name or password |
 | `CHECKOUT_TTL_MINUTES` | `30` | no | How long a session stays open (1 to 1440) |
 | `STORE_CAP` | `10000` | no | Sessions the in-memory store keeps at most (10 to 1 000 000) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `local`) | no | Drain delay after SIGTERM, 0 to 15000 (see "Shutdown") |
 
-The API key is never logged, and a session appears in the logs only by the first 6 characters of its id (the whole id
-opens its payment page). As a second lock the logger redacts the `Authorization` header and fields named like keys or
-secrets (`src/logger.ts`, tested).
+The API key, the webhook secret and the signatures are never logged, and a session appears in the logs only by the
+first 6 characters of its id (the whole id opens its payment page). As a second lock the logger redacts the
+`Authorization` header and fields named like keys, secrets or signatures (`src/logger.ts`, tested).
 
 ## State is in memory
 
-A team decision: the provider keeps its sessions and idempotency keys in memory, behind a port with an in-memory
-adapter (`src/adapters/memory`), because a stand-in for an outside provider needs no database. What follows:
+A team decision: the provider keeps its sessions, idempotency keys and events in memory, behind a port with an
+in-memory adapter (`src/adapters/memory`), because a stand-in for an outside provider needs no database. What follows:
 
-- **A restart forgets everything.** `GET` then answers `404` for a session made before it. The payments service
-  expires its own pending deposits; `contracts/README.md` tells its authors so.
+- **A restart forgets everything.** `GET` then answers `404` for a session made before it, and the events still
+  waiting for a retry are lost. The payments service expires its own pending deposits; `contracts/README.md` tells its
+  authors so.
 - **The store is bounded.** It keeps at most `STORE_CAP` sessions. A new one makes room by dropping the oldest
-  finished session with its key; when every stored one is still open, the answer is `503 capacity_exceeded` with
-  `Retry-After: 60`.
+  finished session with its key and its events; when every stored one is still open, the answer is
+  `503 capacity_exceeded` with `Retry-After: 60`.
+- **Nobody needs to look.** A session past its time turns `expired` when it is read or its page is opened, and a sweep
+  every minute expires the ones nobody looks at, so their event goes out too.
 - **One replica.** A second Pod would hold other sessions, so the chart allows exactly one, updated with `Recreate`.
 
 ## Shutdown
 
 On SIGTERM (Kubernetes) or SIGINT the service first answers `503` on `/health/ready` and keeps serving for
 `SHUTDOWN_DELAY_MS`, so the load balancer stops sending requests; then it stops accepting connections and finishes the
-requests in flight. A second signal changes nothing. A timer ends the process with exit code 1 when all that takes more
+requests in flight. Only then does it stop the sweep and the webhook sender: an attempt in flight finishes, retries that
+are still waiting are dropped and logged. A second signal changes nothing. A timer ends the process with exit code 1 when all that takes more
 than the delay plus 10 seconds. The sequence is in `src/shutdown.ts` and is tested with fake timers.
 
 ## Run locally
@@ -83,7 +93,9 @@ npm run build
 APP_ENV=local PORT=8082 npm start
 ```
 
-A local run takes the API key `provider-local-api-key`, for example:
+A local run takes the API key `provider-local-api-key` and signs with `provider-local-webhook-secret`; set
+`WEBHOOK_URL` to where your payments service listens. `compose.yaml` runs the provider in a container on port 8082 and
+posts to a payments service on the host at port 8083. For example:
 
 ```bash
 curl -s -X POST http://localhost:8082/v1/checkout-sessions \
@@ -103,9 +115,9 @@ npm test                         # every test; npm test -- --coverage for the co
 
 | Folder | Holds | May import |
 |---|---|---|
-| `src/domain` | Sessions, the input rules and the idempotency fingerprint; no I/O | nothing outside the domain (the Node.js standard library for `crypto`) |
+| `src/domain` | Sessions, events, the signature function, the input rules and the idempotency fingerprint; no I/O | nothing outside the domain (the Node.js standard library for `crypto`) |
 | `src/usecases` | One class per use case, the ports (interfaces) | the domain |
-| `src/adapters` | The bounded in-memory store, the ids and the clock | use cases and domain |
+| `src/adapters` | The bounded in-memory store, the webhook sender (with its fetch port), the timers, the ids and the clock | use cases and domain |
 | `src/web` | Fastify routes, the API key check, the payment page, problem details | use cases and domain |
 | `src/config.ts`, `src/main.ts` | Validated configuration; the composition root | everything |
 | `src/shutdown.ts` | The shutdown sequence; its steps are passed in, so it is tested with fake timers | the logger port |

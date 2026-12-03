@@ -11,8 +11,12 @@ export interface Config {
   logLevel: string;
   /** The one merchant's API key. */
   providerApiKey: string;
-  /** True when the API key is the local development value (APP_ENV=local only). */
+  /** Signs the webhooks. */
+  webhookSecret: string;
+  /** True when the API key or the webhook secret is the local development value (APP_ENV=local only). */
   usesLocalSecrets: boolean;
+  /** Where the events are posted. */
+  webhookUrl: string;
   /** Where browsers reach the payment pages, without a trailing slash; every session's "url" starts with it. */
   publicBaseUrl: string;
   checkoutTtlMinutes: number;
@@ -32,6 +36,7 @@ export const MAX_SHUTDOWN_DELAY_MS = 15_000;
 export const MIN_SECRET_LENGTH = 16;
 
 export const LOCAL_API_KEY = "provider-local-api-key"; // hooks:allow local development only
+export const LOCAL_WEBHOOK_SECRET = "provider-local-webhook-secret"; // hooks:allow local development only
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
@@ -92,6 +97,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     return value;
   };
   const providerApiKey = secret("PROVIDER_API_KEY", LOCAL_API_KEY, "the key the payments service sends as a bearer token");
+  const webhookSecret = secret("WEBHOOK_SECRET", LOCAL_WEBHOOK_SECRET, "the secret that signs the webhooks");
+  const webhookUrl = address("WEBHOOK_URL", text("WEBHOOK_URL") ?? "http://payments:8080/v1/webhooks/payment-provider");
 
   const publicText = text("PUBLIC_BASE_URL");
   if (publicText === undefined && !isLocal) {
@@ -105,7 +112,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port,
     logLevel,
     providerApiKey,
+    webhookSecret,
     usesLocalSecrets,
+    webhookUrl,
     publicBaseUrl,
     checkoutTtlMinutes: integer("CHECKOUT_TTL_MINUTES", 30, 1, 1440),
     storeCap: integer("STORE_CAP", 10_000, 10, 1_000_000),

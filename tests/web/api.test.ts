@@ -203,3 +203,29 @@ describe("GET /v1/checkout-sessions/{id}", () => {
     expect(tooLong.json()).toMatchObject({ code: "uri_too_long", detail: "A path parameter is too long" });
   });
 });
+
+describe("GET /v1/events/{id}", () => {
+  it("shows an event as it is sent, with its delivery, after the buyer paid", async () => {
+    const h = await createHarness();
+    const { id } = (await h.createSession()).json<{ id: string }>();
+    await h.call({ method: "POST", url: `/checkout/${id}/pay` });
+    const [event] = h.webhooks.events;
+
+    const response = await h.api("GET", `/v1/events/${event?.id ?? ""}`);
+
+    expect(response.statusCode).toBe(200);
+    expect(response.json()).toEqual({
+      id: event?.id,
+      type: "checkout.session.completed",
+      created: "2026-11-01T10:00:00.000Z",
+      data: { object: "checkout_session", id },
+      delivery: { status: "pending", attempts: 0, lastStatus: null, lastError: null, lastAttemptAt: null, nextAttemptAt: null },
+    });
+  });
+
+  it("answers 404 for an unknown event, and 401 without the key", async () => {
+    const h = await createHarness();
+    expect((await h.api("GET", "/v1/events/evt_unknown")).json()).toMatchObject({ status: 404, code: "event_not_found" });
+    expect((await h.call({ method: "GET", url: "/v1/events/evt_unknown" })).statusCode).toBe(401);
+  });
+});

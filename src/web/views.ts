@@ -1,4 +1,5 @@
 import type { CheckoutSession } from "../domain/session.js";
+import type { StoredEvent } from "../usecases/ports.js";
 
 // The JSON the API answers with: dates as ISO text, and an "object" field naming the kind.
 
@@ -18,5 +19,24 @@ export function sessionView(session: CheckoutSession, publicBaseUrl: string) {
     cancelUrl,
     createdAt: createdAt.toISOString(),
     expiresAt: expiresAt.toISOString(),
+  };
+}
+
+const isoOrNull = (date: Date | null): string | null => date?.toISOString() ?? null;
+
+export function eventView({ event, delivery }: StoredEvent) {
+  return {
+    id: event.id,
+    type: event.type,
+    created: event.created.toISOString(),
+    data: { object: event.data.object, id: event.data.id },
+    delivery: {
+      status: delivery.status,
+      attempts: delivery.attempts,
+      lastStatus: delivery.lastStatus,
+      lastError: delivery.lastError,
+      lastAttemptAt: isoOrNull(delivery.lastAttemptAt),
+      nextAttemptAt: isoOrNull(delivery.nextAttemptAt),
+    },
   };
 }
