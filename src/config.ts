@@ -9,6 +9,15 @@ export interface Config {
   isLocal: boolean;
   port: number;
   logLevel: string;
+  /** The one merchant's API key. */
+  providerApiKey: string;
+  /** True when the API key is the local development value (APP_ENV=local only). */
+  usesLocalSecrets: boolean;
+  /** Where browsers reach the payment pages, without a trailing slash; every session's "url" starts with it. */
+  publicBaseUrl: string;
+  checkoutTtlMinutes: number;
+  /** How many sessions the in-memory store keeps at most. */
+  storeCap: number;
   /**
    * After SIGTERM the service answers 503 on the readiness probe and keeps serving for this long, so the load balancer
    * and the endpoints stop sending requests; only then does it close the server.
@@ -18,6 +27,11 @@ export interface Config {
 
 /** Longest drain delay: with the 10 seconds a shutdown may take after it, it ends inside the chart's 30 seconds. */
 export const MAX_SHUTDOWN_DELAY_MS = 15_000;
+
+/** The shortest secret production accepts. */
+export const MIN_SECRET_LENGTH = 16;
+
+export const LOCAL_API_KEY = "provider-local-api-key"; // hooks:allow local development only
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
@@ -52,11 +66,49 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
 
   const port = integer("PORT", 8080, 1, 65535);
 
+  /** An http or https address without query or fragment; one with a login is named too, never shown. */
+  const address = (name: string, value: string): string => {
+    const url = URL.canParse(value) ? new URL(value) : null;
+    if (url === null || !["http:", "https:"].includes(url.protocol) || url.search !== "" || url.hash !== "") {
+      problems.push(`${name} must be an http or https URL without a query or a fragment`);
+    } else if (url.username !== "" || url.password !== "") {
+      // It would end up in logs, in every session's "url" and in redirects.
+      problems.push(`${name} must not contain a user name or a password`);
+    }
+    return value;
+  };
+
+  let usesLocalSecrets = false;
+  /** Production needs a value of some length that is not the local one; a local run may fall back to `local`. */
+  const secret = (name: string, local: string, what: string): string => {
+    const value = text(name);
+    if (value === undefined) {
+      if (isLocal) usesLocalSecrets = true;
+      else problems.push(`${name} is required (${what}); only APP_ENV=local may leave it out`);
+      return local;
+    }
+    if (!isLocal && value.length < MIN_SECRET_LENGTH) problems.push(`${name} must have at least ${MIN_SECRET_LENGTH} characters`);
+    if (!isLocal && value === local) problems.push(`${name} must not be the local development value`);
+    return value;
+  };
+  const providerApiKey = secret("PROVIDER_API_KEY", LOCAL_API_KEY, "the key the payments service sends as a bearer token");
+
+  const publicText = text("PUBLIC_BASE_URL");
+  if (publicText === undefined && !isLocal) {
+    problems.push("PUBLIC_BASE_URL is required (where browsers reach the payment pages); only APP_ENV=local may leave it out");
+  }
+  const publicBaseUrl = publicText === undefined ? `http://localhost:${port}` : address("PUBLIC_BASE_URL", publicText).replace(/\/+$/, "");
+
   const config: Config = {
     appEnv,
     isLocal,
     port,
     logLevel,
+    providerApiKey,
+    usesLocalSecrets,
+    publicBaseUrl,
+    checkoutTtlMinutes: integer("CHECKOUT_TTL_MINUTES", 30, 1, 1440),
+    storeCap: integer("STORE_CAP", 10_000, 10, 1_000_000),
     // A local run gets no traffic routed to it, so it does not wait.
     shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),
   };

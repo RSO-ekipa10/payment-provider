@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createHarness } from "../support/harness.js";
+import { API_KEY, CANCEL_URL, PUBLIC_BASE_URL, SUCCESS_URL, createHarness, sessionBody } from "../support/harness.js";
 
 describe("every answer", () => {
   it("carries a correlation id: the caller's, or a new one", async () => {
@@ -32,5 +32,168 @@ describe("health", () => {
     expect(draining.json()).toMatchObject({ code: "shutting_down" });
     expect((await h.call({ method: "GET", url: "/health/live" })).statusCode).toBe(200);
     expect((await h.call({ method: "GET", url: "/health/startup" })).statusCode).toBe(200);
+  });
+});
+
+describe("the API key", () => {
+  it("guards every /v1 path, one without a route too, before the body is looked at", async () => {
+    const h = await createHarness();
+    const without = await h.call({ method: "POST", url: "/v1/checkout-sessions", payload: { not: "valid" } });
+    expect(without.statusCode).toBe(401);
+    expect(without.headers["www-authenticate"]).toBe('Bearer realm="payment-provider"');
+    expect(without.json()).toMatchObject({ status: 401, code: "unauthorized" });
+    expect((await h.call({ method: "GET", url: "/v1/nothing" })).statusCode).toBe(401);
+    // Escaped, the router still sees /v1.
+    expect((await h.call({ method: "GET", url: "/%76%31/checkout-sessions/cs_1" })).statusCode).toBe(401);
+    expect(h.store.sizes().sessions).toBe(0);
+  });
+
+  it.each([
+    ["a wrong key", `Bearer ${API_KEY}x`],
+    ["a key that is a prefix", `Bearer ${API_KEY.slice(0, 10)}`],
+    ["another scheme", `Basic ${API_KEY}`],
+    ["two tokens", `Bearer ${API_KEY} ${API_KEY}`],
+    ["no token", "Bearer "],
+  ])("refuses %s", async (_name, authorization) => {
+    const h = await createHarness();
+    const response = await h.call({ method: "GET", url: "/v1/checkout-sessions/cs_1", headers: { authorization } });
+    expect(response.statusCode).toBe(401);
+  });
+
+  it("takes the scheme in any case", async () => {
+    const h = await createHarness();
+    const response = await h.call({ method: "GET", url: "/v1/checkout-sessions/cs_1", headers: { authorization: `bearer ${API_KEY}` } });
+    expect(response.statusCode).toBe(404);
+  });
+});
+
+describe("POST /v1/checkout-sessions", () => {
+  it("answers 201 with the session, its page and its expiry", async () => {
+    const h = await createHarness();
+
+    const response = await h.createSession("dep-1", sessionBody({ metadata: { depositId: "dep-1", tenantId: "tenant-1" } }));
+
+    expect(response.statusCode).toBe(201);
+    expect(response.headers["content-type"]).toContain("application/json");
+    expect(response.json()).toEqual({
+      id: "cs_000000000000000000000001",
+      object: "checkout_session",
+      url: `${PUBLIC_BASE_URL}/checkout/cs_000000000000000000000001`,
+      status: "open",
+      amount: 1250,
+      currency: "EUR",
+      metadata: { depositId: "dep-1", tenantId: "tenant-1" },
+      successUrl: SUCCESS_URL,
+      cancelUrl: CANCEL_URL,
+      createdAt: "2026-11-01T10:00:00.000Z",
+      expiresAt: "2026-11-01T10:30:00.000Z",
+    });
+  });
+
+  it("answers a repeated key and body with 200 and the same session, and another body with 409", async () => {
+    const h = await createHarness();
+    const first = await h.createSession("dep-1");
+
+    const again = await h.createSession("dep-1");
+    const other = await h.createSession("dep-1", sessionBody({ amount: 1251 }));
+
+    expect(again.statusCode).toBe(200);
+    expect(again.json()).toEqual(first.json());
+    expect(other.statusCode).toBe(409);
+    expect(other.headers["content-type"]).toContain("application/problem+json");
+    expect(other.json()).toMatchObject({ code: "idempotency_key_reused", type: "urn:chance:payment-provider:problem:idempotency-key-reused" });
+    expect(h.store.sizes().sessions).toBe(1);
+  });
+
+  it("answers 400 for a missing or malformed Idempotency-Key", async () => {
+    const h = await createHarness();
+    for (const key of [undefined, "has space", "x".repeat(256), "semi;colon"]) {
+      const headers = { ...h.auth, ...(key === undefined ? {} : { "idempotency-key": key }) };
+      const response = await h.call({ method: "POST", url: "/v1/checkout-sessions", headers, payload: sessionBody() });
+      expect(response.statusCode, String(key)).toBe(400);
+      expect(response.json()).toMatchObject({ code: "validation_failed", errors: [{ field: "Idempotency-Key" }] });
+    }
+    expect(h.store.sizes().sessions).toBe(0);
+  });
+
+  it.each([
+    ["an amount of 0", { amount: 0 }, "amount"],
+    ["an amount over 1 000 000", { amount: 1_000_001 }, "amount"],
+    ["a fractional amount", { amount: 12.5 }, "amount"],
+    ["an amount as text", { amount: "1250" }, "amount"],
+    ["another currency", { currency: "USD" }, "currency"],
+    ["11 metadata entries", { metadata: Object.fromEntries(Array.from({ length: 11 }, (_, n) => [`k${n}`, "v"])) }, "metadata"],
+    ["a long metadata value", { metadata: { a: "v".repeat(201) } }, "metadata.a"],
+    ["a metadata value that is no text", { metadata: { a: 5 } }, "metadata.a"],
+    ["metadata that is no object", { metadata: "text" }, "metadata"],
+    ["an ftp success URL", { successUrl: "ftp://shop.example.test" }, "successUrl"],
+    ["a script as success URL", { successUrl: "javascript:alert(1)" }, "successUrl"],
+    ["a cancel URL with a space", { cancelUrl: "https://shop.example.test/a b" }, "cancelUrl"],
+    ["a cancel URL with a login", { cancelUrl: "https://user:pw@shop.example.test/" }, "cancelUrl"],
+    ["a URL over 2048 characters", { successUrl: `https://shop.example.test/${"a".repeat(2048)}` }, "successUrl"],
+    ["a field nobody knows", { surprise: true }, "surprise"],
+  ])("answers 400 naming the field for %s", async (_name, change, field) => {
+    const h = await createHarness();
+
+    const response = await h.createSession("dep-1", sessionBody(change));
+
+    expect(response.statusCode).toBe(400);
+    expect(response.json()).toMatchObject({ status: 400, code: "validation_failed", instance: "/v1/checkout-sessions" });
+    expect(response.json().errors.map((error: { field: string }) => error.field)).toContain(field);
+    expect(h.store.sizes().sessions).toBe(0);
+  });
+
+  it("answers 400 for a missing field, 415 for a body that is no JSON and 413 for one over 16 KiB", async () => {
+    const h = await createHarness();
+    for (const missing of ["amount", "currency", "successUrl", "cancelUrl"]) {
+      const { [missing]: _left, ...rest } = sessionBody();
+      expect((await h.createSession("dep-1", rest)).json(), missing).toMatchObject({ status: 400, errors: [{ field: missing }] });
+    }
+    const post = (contentType: string) =>
+      h.call({ method: "POST", url: "/v1/checkout-sessions", headers: { ...h.auth, "idempotency-key": "k", "content-type": contentType }, payload: "amount=1" });
+    for (const contentType of ["application/xml", "application/octet-stream", "application/x-www-form-urlencoded"]) {
+      const response = await post(contentType);
+      expect(response.statusCode, contentType).toBe(415);
+      expect(response.headers["content-type"]).toContain("application/problem+json");
+    }
+    // Fastify reads plain text as a string, which is no body object: 400.
+    expect((await post("text/plain")).statusCode).toBe(400);
+    const big = await h.createSession("dep-1", sessionBody({ metadata: { a: "v".repeat(17 * 1024) } }));
+    expect(big.statusCode).toBe(413);
+    expect((await h.createSession("dep-1", [1, 2])).statusCode).toBe(400);
+  });
+
+  it("answers 503 with Retry-After while the store is full of open sessions", async () => {
+    const h = await createHarness({ cap: 2 });
+    await h.createSession("k1");
+    await h.createSession("k2");
+
+    const full = await h.createSession("k3");
+
+    expect(full.statusCode).toBe(503);
+    expect(full.headers["retry-after"]).toBe("60");
+    expect(full.json()).toMatchObject({ code: "capacity_exceeded" });
+  });
+});
+
+describe("GET /v1/checkout-sessions/{id}", () => {
+  it("returns the session, and expired once its time has run out", async () => {
+    const h = await createHarness();
+    const { id } = (await h.createSession()).json<{ id: string }>();
+
+    expect((await h.api("GET", `/v1/checkout-sessions/${id}`)).json()).toMatchObject({ id, status: "open" });
+    h.clock.advanceMinutes(30);
+    expect((await h.api("GET", `/v1/checkout-sessions/${id}`)).json()).toMatchObject({ id, status: "expired" });
+  });
+
+  it("answers 404 for an unknown id, 400 for one over 64 characters and 414 for one over 100", async () => {
+    const h = await createHarness();
+    const unknown = await h.api("GET", "/v1/checkout-sessions/cs_unknown");
+    expect(unknown.json()).toMatchObject({ status: 404, code: "session_not_found" });
+    expect((await h.api("GET", `/v1/checkout-sessions/${"a".repeat(65)}`)).json()).toMatchObject({ status: 400, errors: [{ field: "id" }] });
+    const tooLong = await h.api("GET", `/v1/checkout-sessions/${"a".repeat(101)}`);
+    expect(tooLong.statusCode).toBe(414);
+    // A fixed text: Fastify's own message would repeat the whole URL.
+    expect(tooLong.json()).toMatchObject({ code: "uri_too_long", detail: "A path parameter is too long" });
   });
 });

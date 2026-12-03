@@ -87,11 +87,15 @@ export async function openSession(core: ReturnType<typeof createCore>, key = "ke
   return session;
 }
 
-/** The whole application, driven with app.inject. */
-export async function createHarness() {
+/** The whole application over the core above, driven with app.inject. */
+export async function createHarness(options: CoreOptions = {}) {
+  const core = createCore(options);
   const draining = { value: false };
   const app: FastifyInstance = buildApp({
     logger: createLogger("silent"),
+    useCases: core.useCases,
+    apiKey: API_KEY,
+    publicBaseUrl: PUBLIC_BASE_URL,
     health: { isDraining: () => draining.value },
   });
   await app.ready();
@@ -107,7 +111,10 @@ export async function createHarness() {
       ...(payload === undefined ? {} : { payload: payload as object }),
     });
 
-  return { app, auth, call, api, setDraining: (value: boolean) => (draining.value = value) };
+  /** POST /v1/checkout-sessions with the key and an Idempotency-Key. */
+  const createSession = (key = "key-1", body: unknown = sessionBody()) => api("POST", "/v1/checkout-sessions", body, key);
+
+  return { ...core, app, auth, call, api, createSession, setDraining: (value: boolean) => (draining.value = value) };
 }
 
 /** A stream that keeps what is written to it, to read a logger's output. */

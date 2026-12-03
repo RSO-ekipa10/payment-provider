@@ -1,4 +1,9 @@
-// JSON schemas of the routes: they check the input and shape the output.
+import { CURRENCIES, MAX_AMOUNT, MAX_METADATA_KEYS, MAX_METADATA_LENGTH, MAX_URL_LENGTH, MIN_AMOUNT } from "../domain/input.js";
+
+// JSON schemas of the routes: they check the input and shape the output, after contracts/openapi.yaml. The limits
+// come from the domain, which checks them again.
+
+const dateTime = { type: "string", format: "date-time" } as const;
 
 const fieldError = {
   type: "object",
@@ -20,7 +25,48 @@ export const problemSchema = {
 
 const errorResponses = { "4xx": problemSchema, "5xx": problemSchema } as const;
 
+const amount = { type: "integer", minimum: MIN_AMOUNT, maximum: MAX_AMOUNT } as const;
+const currency = { type: "string", enum: [...CURRENCIES] } as const;
+const metadata = {
+  type: "object",
+  maxProperties: MAX_METADATA_KEYS,
+  propertyNames: { minLength: 1, maxLength: MAX_METADATA_LENGTH },
+  additionalProperties: { type: "string", maxLength: MAX_METADATA_LENGTH },
+} as const;
+// The shape only; the domain checks the scheme, the characters and the login.
+const returnUrl = { type: "string", minLength: 1, maxLength: MAX_URL_LENGTH } as const;
+
+const session = {
+  type: "object",
+  properties: {
+    id: { type: "string" },
+    object: { type: "string", enum: ["checkout_session"] },
+    url: { type: "string" },
+    status: { type: "string", enum: ["open", "completed", "declined", "expired"] },
+    amount,
+    currency,
+    metadata: { type: "object", additionalProperties: { type: "string" } },
+    successUrl: { type: "string" },
+    cancelUrl: { type: "string" },
+    createdAt: dateTime,
+    expiresAt: dateTime,
+  },
+} as const;
+
+// Longer ids answer 400 here; past 100 characters the router answers 414 before any schema runs.
+const idParams = { type: "object", required: ["id"], properties: { id: { type: "string", minLength: 1, maxLength: 64 } } } as const;
+
 export const schemas = {
+  createSession: {
+    body: {
+      type: "object",
+      additionalProperties: false,
+      required: ["amount", "currency", "successUrl", "cancelUrl"],
+      properties: { amount, currency, metadata, successUrl: returnUrl, cancelUrl: returnUrl },
+    },
+    response: { 200: session, 201: session, ...errorResponses },
+  },
+  getSession: { params: idParams, response: { 200: session, ...errorResponses } },
   health: {
     response: {
       200: { type: "object", properties: { status: { type: "string" } } },

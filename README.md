@@ -12,25 +12,54 @@ tenants, users or credits.
 | Learns the result | A signed, thin webhook (`checkout.session.completed`, `.declined`, `.expired`, `payout.paid`, `payout.failed`), then it reads the object through the API |
 | Shows the saga compensating | `PUT /v1/test-mode {"declinePayouts": true}` makes payouts fail on purpose |
 
-## Contract
+## API
 
 [`contracts/openapi.yaml`](contracts/openapi.yaml) (OpenAPI 3.1) describes every route, the webhook and the error
 format; [`contracts/README.md`](contracts/README.md) is the guide for the payments service: idempotency, the session
 and payout states, the webhook signature with a worked test vector, and delivery and retries. The API is shaped like a
 well-known provider's (checkout sessions, payouts, idempotency keys), so swapping in a real one changes the adapter in
-payments, not its flows.
+payments, not its flows. In short:
+
+- Every `/v1` call carries `Authorization: Bearer <PROVIDER_API_KEY>`: one merchant, one key, compared in constant
+  time. Without it every `/v1` path answers `401`, one without a route too.
+- `POST /v1/checkout-sessions` needs an `Idempotency-Key`. The same key with the same body answers `200` with the same
+  session; with another body it is `409`.
+- Amounts are whole cents (1 to 1 000 000) in `EUR`. Input is strict: no type is converted and an unknown field is a
+  `400`. Errors are RFC 9457 `application/problem+json`.
 
 ## Configuration
 
 Settings come from environment variables; the service refuses to start with a clear message when a required one is
-missing or invalid, and never prints a value.
+missing or invalid, and never prints a value. In Kubernetes the non-secret ones come from the chart's ConfigMap and the
+secret one from the Secret `payment-provider-env`, which the pipeline makes from the organization secret
+`PAYMENT_PROVIDER_ENV`.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
-| `APP_ENV` | `production` | no | `local` relaxes the checks; every other value requires the settings |
+| `APP_ENV` | `production` | no | `local` lets the key and `PUBLIC_BASE_URL` fall back to local values; every other value requires them |
 | `PORT` | `8080` | no | HTTP port |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `PROVIDER_API_KEY` | required (a local value when `local`) | **yes** | The one merchant's API key, at least 16 characters; the payments service sends it as its bearer token |
+| `PUBLIC_BASE_URL` | required (`http://localhost:<PORT>` when `local`) | no | Where the buyer's browser reaches the payment pages (through the gateway); every session's `url` starts with it. http or https, no query, no user name or password |
+| `CHECKOUT_TTL_MINUTES` | `30` | no | How long a session stays open (1 to 1440) |
+| `STORE_CAP` | `10000` | no | Sessions the in-memory store keeps at most (10 to 1 000 000) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `local`) | no | Drain delay after SIGTERM, 0 to 15000 (see "Shutdown") |
+
+The API key is never logged, and a session appears in the logs only by the first 6 characters of its id (the whole id
+opens its payment page). As a second lock the logger redacts the `Authorization` header and fields named like keys or
+secrets (`src/logger.ts`, tested).
+
+## State is in memory
+
+A team decision: the provider keeps its sessions and idempotency keys in memory, behind a port with an in-memory
+adapter (`src/adapters/memory`), because a stand-in for an outside provider needs no database. What follows:
+
+- **A restart forgets everything.** `GET` then answers `404` for a session made before it. The payments service
+  expires its own pending deposits; `contracts/README.md` tells its authors so.
+- **The store is bounded.** It keeps at most `STORE_CAP` sessions. A new one makes room by dropping the oldest
+  finished session with its key; when every stored one is still open, the answer is `503 capacity_exceeded` with
+  `Retry-After: 60`.
+- **One replica.** A second Pod would hold other sessions, so the chart allows exactly one, updated with `Recreate`.
 
 ## Shutdown
 
@@ -49,6 +78,14 @@ npm run build
 APP_ENV=local PORT=8082 npm start
 ```
 
+A local run takes the API key `provider-local-api-key`, for example:
+
+```bash
+curl -s -X POST http://localhost:8082/v1/checkout-sessions \
+  -H 'Authorization: Bearer provider-local-api-key' -H 'Idempotency-Key: try-1' -H 'Content-Type: application/json' \
+  -d '{"amount":1250,"currency":"EUR","successUrl":"http://localhost:5173/done","cancelUrl":"http://localhost:5173/cancelled"}'
+```
+
 ## Tests
 
 ```bash
@@ -61,14 +98,15 @@ npm test                         # every test; npm test -- --coverage for the co
 
 | Folder | Holds | May import |
 |---|---|---|
-| `src/usecases` | The ports (interfaces) the web layer depends on | the domain |
-| `src/web` | The Fastify application, the health routes, problem details | use cases and domain |
+| `src/domain` | Sessions, the input rules and the idempotency fingerprint; no I/O | nothing outside the domain (the Node.js standard library for `crypto`) |
+| `src/usecases` | One class per use case, the ports (interfaces) | the domain |
+| `src/adapters` | The bounded in-memory store, the ids and the clock | use cases and domain |
+| `src/web` | Fastify routes, the API key check, problem details | use cases and domain |
 | `src/config.ts`, `src/main.ts` | Validated configuration; the composition root | everything |
 | `src/shutdown.ts` | The shutdown sequence; its steps are passed in, so it is tested with fake timers | the logger port |
 | `helm` | Chart with dev and prod values, a NetworkPolicy (off by default) and a `helm test` smoke test | |
 
-The lint fails when an inner layer imports an outer one; its rules already cover `src/domain` (no I/O, only the
-Node.js standard library) and `src/adapters`, which arrive with the checkout sessions.
+The lint fails when an inner layer imports an outer one.
 
 ## Delivery
 
@@ -76,3 +114,7 @@ Pull requests run lint, type check, tests with coverage and chart checks; a push
 and pushes it to Docker Hub. The steps live in the organization's shared workflow; see
 [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The Helm deploy to the prod namespace, with its smoke
 test and automatic rollback, is switched off for now (`deploy: false`).
+
+`PUBLIC_BASE_URL` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>` from the
+organization variable `PUBLIC_HOST`. A deploy without it stops at start with "PUBLIC_BASE_URL is required", so the Pod
+restarts and the release rolls back, instead of handing out payment pages on localhost.

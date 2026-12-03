@@ -3,7 +3,7 @@
   "title": "Values of the payment-provider chart",
   "type": "object",
   "additionalProperties": false,
-  "required": ["image", "replicaCount", "service", "env", "resources", "probes", "networkPolicy", "smokeTest"],
+  "required": ["image", "replicaCount", "service", "existingSecret", "env", "resources", "probes", "networkPolicy", "smokeTest"],
   "properties": {
     "image": {
       "type": "object",
@@ -30,15 +30,21 @@
         "port": { "type": "integer", "minimum": 1, "maximum": 65535 }
       }
     },
+    "podAnnotations": { "type": "object", "additionalProperties": { "type": "string" } },
+    "existingSecret": {
+      "type": "string",
+      "minLength": 1,
+      "description": "The Secret with PROVIDER_API_KEY, read into the environment after the ConfigMap"
+    },
     "env": {
       "type": "object",
       "description": "Non-secret settings only; secrets belong in the Secret named by existingSecret.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
-        "not": { "enum": ["PORT"] }
+        "not": { "enum": ["PORT", "PROVIDER_API_KEY"] }
       },
       "additionalProperties": { "type": "string" },
-      "required": ["APP_ENV"]
+      "required": ["APP_ENV", "PUBLIC_BASE_URL"]
     },
     "resources": { "type": "object" },
     "probes": {

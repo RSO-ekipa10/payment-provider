@@ -42,8 +42,13 @@ jobs:
       dockerhub-username: ${{ vars.DOCKERHUB_USERNAME }}
       azure-client-id: ${{ vars.AZURE_CLIENT_ID }}
       sha: ${{ inputs.sha }}
+      public-host: ${{ vars.PUBLIC_HOST }}
+      # The payment pages' public address, filled into the prod values at deploy time.
+      host-values: |
+        env.PUBLIC_BASE_URL=https://{host}
     secrets:
       # Named secrets only, no "inherit".
       dockerhub-token: ${{ secrets.DOCKERHUB_TOKEN }}
       azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }} # secrets, so the public logs mask them
       azure-subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      app-env: ${{ secrets.PAYMENT_PROVIDER_ENV }} # optional; becomes the Kubernetes Secret payment-provider-env
