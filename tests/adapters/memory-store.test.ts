@@ -84,4 +84,16 @@ describe("MemoryStore", () => {
     await expect(store.getEvent("evt_1")).resolves.toEqual({ event, delivery: delivered });
     await expect(store.getEvent("evt_gone")).resolves.toBeNull();
   });
+
+  it("keeps the test mode as a copy, both ways", async () => {
+    const store = new MemoryStore();
+    const mode = { declinePayouts: true };
+    await store.setTestMode(mode);
+    mode.declinePayouts = false;
+
+    const read = await store.getTestMode();
+    read.declinePayouts = false;
+
+    await expect(store.getTestMode()).resolves.toEqual({ declinePayouts: true });
+  });
 });

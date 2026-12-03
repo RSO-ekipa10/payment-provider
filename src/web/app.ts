@@ -20,7 +20,16 @@ export interface WebDeps {
   health: HealthChecks;
 }
 
+export interface RegisteredRoute {
+  method: string;
+  url: string;
+}
+
 declare module "fastify" {
+  interface FastifyInstance {
+    /** Every route registered, complete once the application is ready; the tests compare it with the contract. */
+    registeredRoutes: RegisteredRoute[];
+  }
   interface FastifyRequest {
     correlationId: string;
   }
@@ -40,6 +49,12 @@ export function buildApp(deps: WebDeps): FastifyInstance {
     frameworkErrors: frameworkErrorHandler,
     // Strict input: no coercion ("100" is not an amount), no silent removal of unknown fields (they are a 400).
     ajv: { customOptions: { allErrors: true, removeAdditional: false, coerceTypes: false, useDefaults: false } },
+  });
+
+  const registeredRoutes: RegisteredRoute[] = [];
+  app.decorate("registeredRoutes", registeredRoutes);
+  app.addHook("onRoute", ({ method, url }) => {
+    for (const one of [method].flat()) registeredRoutes.push({ method: one, url });
   });
 
   app.decorateRequest("correlationId", "");

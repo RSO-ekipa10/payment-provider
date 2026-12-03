@@ -1,7 +1,7 @@
 import { initialDelivery } from "../../domain/event.js";
 import type { Delivery, ProviderEvent } from "../../domain/event.js";
 import type { CheckoutSession, SessionStatus } from "../../domain/session.js";
-import type { Created, Store, StoredEvent } from "../../usecases/ports.js";
+import type { Created, Store, StoredEvent, TestMode } from "../../usecases/ports.js";
 
 /** How many sessions the store keeps at most. */
 export const DEFAULT_CAP = 10_000;
@@ -29,6 +29,7 @@ export class MemoryStore implements Store {
   private readonly events = new Map<string, StoredEvent>();
   /** The ids of the events about each session. */
   private readonly eventsOf = new Map<string, string[]>();
+  private testMode: TestMode = { declinePayouts: false };
 
   constructor(private readonly cap: number = DEFAULT_CAP) {}
 
@@ -65,6 +66,16 @@ export class MemoryStore implements Store {
     const stored = this.events.get(eventId);
     // The session may have been dropped while its event was still being delivered.
     if (stored !== undefined) this.events.set(eventId, { event: stored.event, delivery });
+    return Promise.resolve();
+  }
+
+  // Copies both ways: a caller holding the object cannot change the switch behind the store's back.
+  getTestMode(): Promise<TestMode> {
+    return Promise.resolve({ ...this.testMode });
+  }
+
+  setTestMode({ declinePayouts }: TestMode): Promise<void> {
+    this.testMode = { declinePayouts };
     return Promise.resolve();
   }
 

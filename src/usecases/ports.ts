@@ -26,6 +26,11 @@ export interface Logger {
  */
 export type Created<T> = { kind: "created" | "replayed"; value: T } | { kind: "mismatch" } | { kind: "full" };
 
+export interface TestMode {
+  /** While true, every payout that settles fails with the reason "declined". */
+  declinePayouts: boolean;
+}
+
 /** An event as the store keeps it, with how far its delivery has got. */
 export interface StoredEvent {
   event: ProviderEvent;
@@ -50,6 +55,9 @@ export interface Store {
   getEvent(id: string): Promise<StoredEvent | null>;
   /** Records how far an event's delivery has got; an event that is gone is skipped. */
   setDelivery(eventId: string, delivery: Delivery): Promise<void>;
+
+  getTestMode(): Promise<TestMode>;
+  setTestMode(mode: TestMode): Promise<void>;
 }
 
 /** Hands an event to the webhook sender, which works in the background: it never throws and never makes the caller wait. */

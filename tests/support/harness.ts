@@ -6,7 +6,7 @@ import type { CheckoutSession, NewSessionInput } from "../../src/domain/session.
 import { createLogger } from "../../src/logger.js";
 import { CompleteCheckout, CreateCheckoutSession, ExpireSessions, GetCheckoutSession } from "../../src/usecases/checkout-sessions.js";
 import type { Clock, IdGenerator, Logger, UseCaseDeps, WebhookQueue } from "../../src/usecases/ports.js";
-import { GetEvent } from "../../src/usecases/test-mode.js";
+import { GetEvent, GetTestMode, SetTestMode } from "../../src/usecases/test-mode.js";
 import { buildApp } from "../../src/web/app.js";
 
 export const API_KEY = "test-api-key-0123456789";
@@ -90,6 +90,8 @@ export function createCore(options: CoreOptions = {}) {
     completeCheckout: new CompleteCheckout(deps),
     expireSessions: new ExpireSessions(deps),
     getEvent: new GetEvent(deps),
+    getTestMode: new GetTestMode(deps),
+    setTestMode: new SetTestMode(deps),
   };
   return { store, clock, ids, webhooks, logger, deps, useCases };
 }

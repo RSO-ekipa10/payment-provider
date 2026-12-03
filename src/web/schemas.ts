@@ -77,6 +77,8 @@ const event = {
   },
 } as const;
 
+const testMode = { type: "object", properties: { declinePayouts: { type: "boolean" } } } as const;
+
 // Longer ids answer 400 here; past 100 characters the router answers 414 before any schema runs.
 const idParams = { type: "object", required: ["id"], properties: { id: { type: "string", minLength: 1, maxLength: 64 } } } as const;
 
@@ -92,6 +94,11 @@ export const schemas = {
   },
   getSession: { params: idParams, response: { 200: session, ...errorResponses } },
   getEvent: { params: idParams, response: { 200: event, ...errorResponses } },
+  getTestMode: { response: { 200: testMode, ...errorResponses } },
+  setTestMode: {
+    body: { type: "object", additionalProperties: false, required: ["declinePayouts"], properties: { declinePayouts: { type: "boolean" } } },
+    response: { 200: testMode, ...errorResponses },
+  },
   // The payment page answers HTML, so no response schema; its id is checked like everywhere else.
   page: { params: idParams },
   health: {

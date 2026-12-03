@@ -1,5 +1,6 @@
 import type { FastifyInstance } from "fastify";
 import type { NewSessionInput } from "../../domain/session.js";
+import type { TestMode } from "../../usecases/ports.js";
 import type { UseCases } from "../context.js";
 import { schemas } from "../schemas.js";
 import { eventView, sessionView } from "../views.js";
@@ -18,6 +19,10 @@ export function registerApiRoutes(app: FastifyInstance, useCases: UseCases, publ
   app.get<{ Params: { id: string } }>("/v1/checkout-sessions/:id", { schema: schemas.getSession }, async (request) =>
     sessionView(await useCases.getCheckoutSession.execute(request.params.id), publicBaseUrl),
   );
+
+  app.get("/v1/test-mode", { schema: schemas.getTestMode }, () => useCases.getTestMode.execute());
+
+  app.put<{ Body: TestMode }>("/v1/test-mode", { schema: schemas.setTestMode }, (request) => useCases.setTestMode.execute(request.body));
 
   app.get<{ Params: { id: string } }>("/v1/events/:id", { schema: schemas.getEvent }, async (request) =>
     eventView(await useCases.getEvent.execute(request.params.id)),

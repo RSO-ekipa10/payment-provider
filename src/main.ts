@@ -8,7 +8,7 @@ import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { CompleteCheckout, CreateCheckoutSession, ExpireSessions, GetCheckoutSession } from "./usecases/checkout-sessions.js";
 import type { UseCaseDeps } from "./usecases/ports.js";
-import { GetEvent } from "./usecases/test-mode.js";
+import { GetEvent, GetTestMode, SetTestMode } from "./usecases/test-mode.js";
 import { buildApp } from "./web/app.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
@@ -50,6 +50,8 @@ async function main(): Promise<void> {
     getCheckoutSession: new GetCheckoutSession(deps),
     completeCheckout: new CompleteCheckout(deps),
     getEvent: new GetEvent(deps),
+    getTestMode: new GetTestMode(deps),
+    setTestMode: new SetTestMode(deps),
   };
   const expireSessions = new ExpireSessions(deps);
   const sweeper = new PeriodicJob({ name: "expire sessions", everyMs: SWEEP_EVERY_MS, run: () => expireSessions.execute(), logger });

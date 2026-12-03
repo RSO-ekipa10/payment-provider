@@ -11,6 +11,13 @@ describe("every answer", () => {
     expect((await h.call({ method: "GET", url: "/health/live" })).headers["x-correlation-id"]).toMatch(/^[0-9a-f-]{36}$/);
   });
 
+  it("must not be sniffed or cached", async () => {
+    const h = await createHarness();
+    const response = await h.api("GET", "/v1/test-mode");
+    expect(response.headers["x-content-type-options"]).toBe("nosniff");
+    expect(response.headers["cache-control"]).toBe("no-store");
+  });
+
   it("is a problem for a route that does not exist", async () => {
     const h = await createHarness();
     for (const [method, url] of [["GET", "/v1/nothing"], ["GET", "/"], ["DELETE", "/v1/payouts/po_1"], ["GET", "/checkout"], ["GET", "/v1/checkout-sessions"]] as const) {
@@ -32,6 +39,7 @@ describe("health", () => {
     expect(draining.json()).toMatchObject({ code: "shutting_down" });
     expect((await h.call({ method: "GET", url: "/health/live" })).statusCode).toBe(200);
     expect((await h.call({ method: "GET", url: "/health/startup" })).statusCode).toBe(200);
+    expect((await h.api("GET", "/v1/test-mode")).statusCode).toBe(200);
   });
 });
 
@@ -42,34 +50,94 @@ describe("the API key", () => {
     expect((await h.call({ method: "GET", url: "/checkout/cs_000000000000000000000001" })).statusCode).toBe(404);
   });
 
-  it("guards every /v1 path, one without a route too, before the body is looked at", async () => {
+  it("answers 401 with a problem and a Bearer challenge on every /v1 route the application has, before the body is read", async () => {
     const h = await createHarness();
-    const without = await h.call({ method: "POST", url: "/v1/checkout-sessions", payload: { not: "valid" } });
-    expect(without.statusCode).toBe(401);
-    expect(without.headers["www-authenticate"]).toBe('Bearer realm="payment-provider"');
-    expect(without.json()).toMatchObject({ status: 401, code: "unauthorized" });
-    expect((await h.call({ method: "GET", url: "/v1/nothing" })).statusCode).toBe(401);
-    // Escaped, the router still sees /v1.
-    expect((await h.call({ method: "GET", url: "/%76%31/checkout-sessions/cs_1" })).statusCode).toBe(401);
+    const routes = h.app.registeredRoutes.filter((route) => route.url.startsWith("/v1/"));
+    expect(routes.length).toBeGreaterThanOrEqual(5);
+    for (const { method, url } of routes) {
+      const path = url.replace(/:\w+/g, "x_1");
+      const response = await h.call({ method: method, url: path, headers: { "idempotency-key": "k" }, payload: { not: "valid" } });
+      expect(response.statusCode, `${method} ${path}`).toBe(401);
+      expect(response.headers["content-type"]).toContain("application/problem+json");
+      expect(response.headers["www-authenticate"]).toBe('Bearer realm="payment-provider"');
+      expect(response.json()).toMatchObject({ status: 401, code: "unauthorized", title: "Unauthorized", instance: path });
+    }
     expect(h.store.sizes().sessions).toBe(0);
   });
 
-  it.each([
-    ["a wrong key", `Bearer ${API_KEY}x`],
-    ["a key that is a prefix", `Bearer ${API_KEY.slice(0, 10)}`],
-    ["another scheme", `Basic ${API_KEY}`],
-    ["two tokens", `Bearer ${API_KEY} ${API_KEY}`],
-    ["no token", "Bearer "],
-  ])("refuses %s", async (_name, authorization) => {
+  it("guards every path under /v1, one without a route too: 401 without the key, 404 with it", async () => {
     const h = await createHarness();
-    const response = await h.call({ method: "GET", url: "/v1/checkout-sessions/cs_1", headers: { authorization } });
-    expect(response.statusCode).toBe(401);
+    const unknown = [
+      ["GET", "/v1/nothing"],
+      ["GET", "/v1/"],
+      ["GET", "/v1/test-mode/extra"],
+      ["DELETE", "/v1/test-mode"],
+      ["GET", "/v1/checkout-sessions"],
+      ["POST", "/v1/nothing"],
+      ["GET", "/v1/nothing?a=1"],
+    ] as const;
+    for (const [method, url] of unknown) {
+      const refused = await h.call({ method, url });
+      expect(refused.statusCode, `${method} ${url} without the key`).toBe(401);
+      expect(refused.json()).toMatchObject({ code: "unauthorized", instance: url.split("?")[0] });
+      expect((await h.api(method, url)).json(), `${method} ${url} with the key`).toMatchObject({ status: 404, code: "not_found" });
+    }
+    // HEAD has no body to read: only the status.
+    expect((await h.call({ method: "HEAD", url: "/v1/test-mode" })).statusCode).toBe(401);
+    expect((await h.call({ method: "HEAD", url: "/v1/test-mode", headers: h.auth })).statusCode).toBe(404);
+    expect((await h.call({ method: "GET", url: "/nothing" })).statusCode).toBe(404);
   });
 
-  it("takes the scheme in any case", async () => {
+  it("does not let an escaped path reach a /v1 route without the key", async () => {
     const h = await createHarness();
-    const response = await h.call({ method: "GET", url: "/v1/checkout-sessions/cs_1", headers: { authorization: `bearer ${API_KEY}` } });
-    expect(response.statusCode).toBe(404);
+    // The router decodes %-escapes before it matches: "/%76%31/..." is /v1/...
+    for (const url of ["/%76%31/test-mode", "/v%31/test-mode", "/v1/test%2Dmode", "/%76%31/nothing"]) {
+      expect((await h.call({ method: "GET", url })).statusCode, url).toBe(401);
+    }
+    expect((await h.api("GET", "/%76%31/test-mode")).statusCode).toBe(200);
+  });
+
+  it.each([
+    ["a wrong key", "Bearer wrong-key"],
+    ["an empty token", "Bearer "],
+    ["the scheme alone", "Bearer"],
+    ["a longer key", `Bearer ${API_KEY}x`],
+    ["a shorter key", `Bearer ${API_KEY.slice(0, -1)}`],
+    ["the key in upper case", `Bearer ${API_KEY.toUpperCase()}`],
+    ["another scheme", `Basic ${API_KEY}`],
+    ["no scheme", API_KEY],
+    ["two tokens", `Bearer ${API_KEY} extra`],
+  ])("refuses %s", async (_name, authorization) => {
+    const h = await createHarness();
+    expect((await h.call({ method: "GET", url: "/v1/test-mode", headers: { authorization } })).statusCode).toBe(401);
+  });
+
+  it("takes the key whatever the case of the scheme, and never repeats a key in an answer", async () => {
+    const h = await createHarness();
+    for (const scheme of ["Bearer", "bearer", "BEARER"]) {
+      expect((await h.call({ method: "GET", url: "/v1/test-mode", headers: { authorization: `${scheme} ${API_KEY}` } })).statusCode).toBe(200);
+    }
+    const guess = await h.call({ method: "GET", url: "/v1/test-mode", headers: { authorization: "Bearer secret-guess-123" } });
+    expect(guess.body).not.toContain("secret-guess-123");
+    expect(guess.body).not.toContain(API_KEY);
+  });
+});
+
+describe("test mode", () => {
+  it("starts with payouts that are paid and switches both ways", async () => {
+    const h = await createHarness();
+    expect((await h.api("GET", "/v1/test-mode")).json()).toEqual({ declinePayouts: false });
+    expect((await h.api("PUT", "/v1/test-mode", { declinePayouts: true })).json()).toEqual({ declinePayouts: true });
+    expect((await h.api("GET", "/v1/test-mode")).json()).toEqual({ declinePayouts: true });
+    expect((await h.api("PUT", "/v1/test-mode", { declinePayouts: false })).json()).toEqual({ declinePayouts: false });
+  });
+
+  it("answers 400 to anything but exactly one boolean switch, and changes nothing", async () => {
+    const h = await createHarness();
+    for (const payload of [{}, { declinePayouts: "true" }, { declinePayouts: 1 }, { declinePayouts: null }, { declinePayouts: true, extra: 1 }]) {
+      expect((await h.api("PUT", "/v1/test-mode", payload)).statusCode, JSON.stringify(payload)).toBe(400);
+    }
+    expect((await h.api("GET", "/v1/test-mode")).json()).toEqual({ declinePayouts: false });
   });
 });
 
