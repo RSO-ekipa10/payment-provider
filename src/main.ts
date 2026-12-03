@@ -1,13 +1,20 @@
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { randomIds, systemClock } from "./adapters/system.js";
+import { PeriodicJob } from "./adapters/timers.js";
+import { fetchPost } from "./adapters/webhooks/fetch-post.js";
+import { WebhookSender } from "./adapters/webhooks/webhook-sender.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
-import { CompleteCheckout, CreateCheckoutSession, GetCheckoutSession } from "./usecases/checkout-sessions.js";
+import { CompleteCheckout, CreateCheckoutSession, ExpireSessions, GetCheckoutSession } from "./usecases/checkout-sessions.js";
 import type { UseCaseDeps } from "./usecases/ports.js";
+import { GetEvent } from "./usecases/test-mode.js";
 import { buildApp } from "./web/app.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
+
+// Sessions nobody opens again expire within this long after their time; reading one expires it at once.
+const SWEEP_EVERY_MS = 60_000;
 
 async function main(): Promise<void> {
   let config;
@@ -22,16 +29,30 @@ async function main(): Promise<void> {
   }
   const logger = createLogger(config.logLevel);
   logger.info({ appEnv: config.appEnv }, "Starting payment-provider");
-  if (config.usesLocalSecrets) logger.warn({}, "PROVIDER_API_KEY is not set: using the local development value (APP_ENV=local)");
+  if (config.usesLocalSecrets) {
+    logger.warn({}, "PROVIDER_API_KEY or WEBHOOK_SECRET is not set: using the local development value (APP_ENV=local)");
+  }
   logger.info({ cap: config.storeCap }, "Everything is kept in memory: a restart forgets every session");
 
   const store = new MemoryStore(config.storeCap);
-  const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, logger };
+  const webhooks = new WebhookSender({
+    url: config.webhookUrl,
+    secret: config.webhookSecret,
+    post: fetchPost,
+    clock: systemClock,
+    logger,
+    // The memory store answers at once; a failure here only loses the progress that GET /v1/events shows.
+    report: (eventId, delivery) => void store.setDelivery(eventId, delivery),
+  });
+  const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, webhooks, logger };
   const useCases = {
     createCheckoutSession: new CreateCheckoutSession(deps, config.checkoutTtlMinutes),
     getCheckoutSession: new GetCheckoutSession(deps),
     completeCheckout: new CompleteCheckout(deps),
+    getEvent: new GetEvent(deps),
   };
+  const expireSessions = new ExpireSessions(deps);
+  const sweeper = new PeriodicJob({ name: "expire sessions", everyMs: SWEEP_EVERY_MS, run: () => expireSessions.execute(), logger });
 
   // True from the first SIGTERM on; the readiness probe reads it.
   let shuttingDown = false;
@@ -44,6 +65,7 @@ async function main(): Promise<void> {
     health: { isDraining: () => shuttingDown },
   });
   await app.listen({ host: "0.0.0.0", port: config.port });
+  sweeper.start();
 
   // Graceful shutdown (SIGTERM from Kubernetes, SIGINT from a terminal); order and timing are in src/shutdown.ts.
   const shutdown = createShutdown(
@@ -54,6 +76,8 @@ async function main(): Promise<void> {
       closeServer: async () => {
         await app.close();
       },
+      stopSweeper: () => sweeper.stop(),
+      stopWebhooks: () => webhooks.stop(),
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );

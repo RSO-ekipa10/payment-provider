@@ -34,17 +34,17 @@
     "existingSecret": {
       "type": "string",
       "minLength": 1,
-      "description": "The Secret with PROVIDER_API_KEY, read into the environment after the ConfigMap"
+      "description": "The Secret with PROVIDER_API_KEY and WEBHOOK_SECRET, read into the environment after the ConfigMap"
     },
     "env": {
       "type": "object",
       "description": "Non-secret settings only; secrets belong in the Secret named by existingSecret.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
-        "not": { "enum": ["PORT", "PROVIDER_API_KEY"] }
+        "not": { "enum": ["PORT", "PROVIDER_API_KEY", "WEBHOOK_SECRET"] }
       },
       "additionalProperties": { "type": "string" },
-      "required": ["APP_ENV", "PUBLIC_BASE_URL"]
+      "required": ["APP_ENV", "PUBLIC_BASE_URL", "WEBHOOK_URL"]
     },
     "resources": { "type": "object" },
     "probes": {

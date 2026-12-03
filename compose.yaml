@@ -1,0 +1,26 @@
+# The provider alone, for developing the payments service on this machine:
+#   docker compose up -d --build
+# API and payment pages: http://localhost:8082, with the local key below. The webhooks go to a payments service that
+# runs on the host at port 8083; point WEBHOOK_URL at yours if it runs elsewhere.
+# The key and the secret are for local development only; the real ones are in the Secret payment-provider-env.
+name: chance-payment-provider
+
+services:
+  payment-provider:
+    build: .
+    environment:
+      APP_ENV: local
+      PROVIDER_API_KEY: provider-local-api-key # hooks:allow local development only
+      WEBHOOK_SECRET: provider-local-webhook-secret # hooks:allow local development only
+      WEBHOOK_URL: http://host.docker.internal:8083/v1/webhooks/payment-provider
+      PUBLIC_BASE_URL: http://localhost:8082
+    extra_hosts:
+      # On Linux too: the host as seen from inside the container.
+      - "host.docker.internal:host-gateway"
+    ports:
+      - "127.0.0.1:8082:8080"
+    # Hardened as in the cluster: read-only file system, no capabilities, no privilege gain.
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 256m

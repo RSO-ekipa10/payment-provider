@@ -1,13 +1,16 @@
 import { Writable } from "node:stream";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
+import type { ProviderEvent } from "../../src/domain/event.js";
 import type { CheckoutSession, NewSessionInput } from "../../src/domain/session.js";
 import { createLogger } from "../../src/logger.js";
-import { CompleteCheckout, CreateCheckoutSession, GetCheckoutSession } from "../../src/usecases/checkout-sessions.js";
-import type { Clock, IdGenerator, Logger, UseCaseDeps } from "../../src/usecases/ports.js";
+import { CompleteCheckout, CreateCheckoutSession, ExpireSessions, GetCheckoutSession } from "../../src/usecases/checkout-sessions.js";
+import type { Clock, IdGenerator, Logger, UseCaseDeps, WebhookQueue } from "../../src/usecases/ports.js";
+import { GetEvent } from "../../src/usecases/test-mode.js";
 import { buildApp } from "../../src/web/app.js";
 
 export const API_KEY = "test-api-key-0123456789";
+export const WEBHOOK_SECRET = "test-webhook-secret-0123456789";
 export const PUBLIC_BASE_URL = "https://pay.example.test";
 export const SUCCESS_URL = "https://shop.example.test/deposit/done";
 export const CANCEL_URL = "https://shop.example.test/deposit/cancelled";
@@ -29,10 +32,26 @@ export class TestClock implements Clock {
 /** Predictable ids of the real shape: the prefix and 24 characters. */
 export class SequentialIds implements IdGenerator {
   private sessions = 0;
+  private events = 0;
   private readonly pad = (n: number): string => String(n).padStart(24, "0");
   newSessionId(): string {
     this.sessions += 1;
     return `cs_${this.pad(this.sessions)}`;
+  }
+  newEventId(): string {
+    this.events += 1;
+    return `evt_${this.pad(this.events)}`;
+  }
+}
+
+/** Keeps the events the use cases queue, so a test sees them without HTTP. */
+export class RecordingWebhooks implements WebhookQueue {
+  readonly events: ProviderEvent[] = [];
+  enqueue(event: ProviderEvent): void {
+    this.events.push(event);
+  }
+  types(): string[] {
+    return this.events.map((event) => event.type);
   }
 }
 
@@ -63,13 +82,16 @@ export function createCore(options: CoreOptions = {}) {
   const clock = new TestClock();
   const ids = new SequentialIds();
   const logger = new RecordingLogger();
-  const deps: UseCaseDeps = { store, clock, ids, logger };
+  const webhooks = new RecordingWebhooks();
+  const deps: UseCaseDeps = { store, clock, ids, webhooks, logger };
   const useCases = {
     createCheckoutSession: new CreateCheckoutSession(deps, options.ttlMinutes ?? 30),
     getCheckoutSession: new GetCheckoutSession(deps),
     completeCheckout: new CompleteCheckout(deps),
+    expireSessions: new ExpireSessions(deps),
+    getEvent: new GetEvent(deps),
   };
-  return { store, clock, ids, logger, deps, useCases };
+  return { store, clock, ids, webhooks, logger, deps, useCases };
 }
 
 /** A valid body for POST /v1/checkout-sessions, changed by `fields`. */

@@ -1,4 +1,5 @@
-# Prod overrides. The pipeline sets the image tag; PROVIDER_API_KEY comes from the Secret payment-provider-env.
+# Prod overrides. The pipeline sets the image tag; PROVIDER_API_KEY and WEBHOOK_SECRET come from the Secret
+# payment-provider-env.
 replicaCount: 1
 
 env:
@@ -7,6 +8,7 @@ env:
   # Empty on purpose: the deploy pipeline fills in https://<public host> from the organization variable PUBLIC_HOST.
   # Without it the service stops at start ("PUBLIC_BASE_URL is required") instead of sending buyers to localhost.
   PUBLIC_BASE_URL: ""
+  WEBHOOK_URL: http://payments:8080/v1/webhooks/payment-provider
 
 resources:
   requests:

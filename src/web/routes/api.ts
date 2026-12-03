@@ -2,7 +2,7 @@ import type { FastifyInstance } from "fastify";
 import type { NewSessionInput } from "../../domain/session.js";
 import type { UseCases } from "../context.js";
 import { schemas } from "../schemas.js";
-import { sessionView } from "../views.js";
+import { eventView, sessionView } from "../views.js";
 
 /** The merchant API. app.ts checks the API key for all of /v1 before any body is read. */
 export function registerApiRoutes(app: FastifyInstance, useCases: UseCases, publicBaseUrl: string): void {
@@ -17,5 +17,9 @@ export function registerApiRoutes(app: FastifyInstance, useCases: UseCases, publ
 
   app.get<{ Params: { id: string } }>("/v1/checkout-sessions/:id", { schema: schemas.getSession }, async (request) =>
     sessionView(await useCases.getCheckoutSession.execute(request.params.id), publicBaseUrl),
+  );
+
+  app.get<{ Params: { id: string } }>("/v1/events/:id", { schema: schemas.getEvent }, async (request) =>
+    eventView(await useCases.getEvent.execute(request.params.id)),
   );
 }

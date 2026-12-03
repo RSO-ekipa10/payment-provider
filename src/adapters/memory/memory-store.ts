@@ -1,5 +1,7 @@
+import { initialDelivery } from "../../domain/event.js";
+import type { Delivery, ProviderEvent } from "../../domain/event.js";
 import type { CheckoutSession, SessionStatus } from "../../domain/session.js";
-import type { Created, Store } from "../../usecases/ports.js";
+import type { Created, Store, StoredEvent } from "../../usecases/ports.js";
 
 /** How many sessions the store keeps at most. */
 export const DEFAULT_CAP = 10_000;
@@ -13,8 +15,9 @@ interface KeyEntry {
 /**
  * The provider's state in memory (a team decision): a restart forgets it, and the payments service expires its own
  * pending deposits. It is bounded: with `cap` sessions stored, a new one makes room by dropping the oldest finished
- * session and its key. When every stored session is still open there is nothing to drop, the store answers "full" and
- * the caller gets a 503, so memory never grows without end.
+ * session with its key and its events. When every stored session is still open there is nothing to drop, the store
+ * answers "full" and the caller gets a 503, so memory never grows without end. Events live and go with their session,
+ * so the same cap bounds them.
  */
 export class MemoryStore implements Store {
   // Maps iterate in insertion order, so the first finished session found is the oldest one.
@@ -23,6 +26,9 @@ export class MemoryStore implements Store {
   private readonly keys = new Map<string, KeyEntry>();
   /** Session id back to its key, so both go together. */
   private readonly keyOf = new Map<string, string>();
+  private readonly events = new Map<string, StoredEvent>();
+  /** The ids of the events about each session. */
+  private readonly eventsOf = new Map<string, string[]>();
 
   constructor(private readonly cap: number = DEFAULT_CAP) {}
 
@@ -40,9 +46,31 @@ export class MemoryStore implements Store {
     return Promise.resolve(true);
   }
 
+  dueSessions(now: Date): Promise<CheckoutSession[]> {
+    const due = [...this.sessions.values()].filter((session) => session.status === "open" && session.expiresAt.getTime() <= now.getTime());
+    return Promise.resolve(due);
+  }
+
+  saveEvent(event: ProviderEvent): Promise<void> {
+    this.events.set(event.id, { event, delivery: initialDelivery() });
+    this.eventsOf.set(event.data.id, [...(this.eventsOf.get(event.data.id) ?? []), event.id]);
+    return Promise.resolve();
+  }
+
+  getEvent(id: string): Promise<StoredEvent | null> {
+    return Promise.resolve(this.events.get(id) ?? null);
+  }
+
+  setDelivery(eventId: string, delivery: Delivery): Promise<void> {
+    const stored = this.events.get(eventId);
+    // The session may have been dropped while its event was still being delivered.
+    if (stored !== undefined) this.events.set(eventId, { event: stored.event, delivery });
+    return Promise.resolve();
+  }
+
   /** How much is held, for the tests. */
-  sizes(): { sessions: number; keys: number } {
-    return { sessions: this.sessions.size, keys: this.keys.size };
+  sizes(): { sessions: number; keys: number; events: number } {
+    return { sessions: this.sessions.size, keys: this.keys.size, events: this.events.size };
   }
 
   private createIdempotent<T extends { id: string }>(
@@ -71,6 +99,8 @@ export class MemoryStore implements Store {
       const mapKey = this.keyOf.get(id);
       if (mapKey !== undefined) this.keys.delete(mapKey);
       this.keyOf.delete(id);
+      for (const eventId of this.eventsOf.get(id) ?? []) this.events.delete(eventId);
+      this.eventsOf.delete(id);
       return true;
     }
     return false;

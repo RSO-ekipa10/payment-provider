@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { ConfigError, LOCAL_API_KEY, MAX_SHUTDOWN_DELAY_MS, loadConfig } from "../src/config.js";
+import { ConfigError, LOCAL_API_KEY, LOCAL_WEBHOOK_SECRET, MAX_SHUTDOWN_DELAY_MS, loadConfig } from "../src/config.js";
 
 // The settings production requires, with values that pass.
 const production = (extra: Record<string, string | undefined> = {}): NodeJS.ProcessEnv => ({
   PROVIDER_API_KEY: "prod-api-key-0123456789",
+  WEBHOOK_SECRET: "prod-webhook-secret-0123456789",
   PUBLIC_BASE_URL: "https://chance.example.test",
   ...extra,
 });
@@ -25,7 +26,9 @@ describe("loadConfig", () => {
       port: 8080,
       logLevel: "info",
       providerApiKey: "prod-api-key-0123456789",
+      webhookSecret: "prod-webhook-secret-0123456789",
       usesLocalSecrets: false,
+      webhookUrl: "http://payments:8080/v1/webhooks/payment-provider",
       publicBaseUrl: "https://chance.example.test",
       checkoutTtlMinutes: 30,
       storeCap: 10_000,
@@ -33,25 +36,44 @@ describe("loadConfig", () => {
     });
   });
 
-  it("lets only APP_ENV=local leave out the key and the public address, and says it used the local key", () => {
+  it("lets only APP_ENV=local leave out the secrets and the public address, and says it used a local secret", () => {
     expect(loadConfig({ APP_ENV: "local", PORT: "8082" })).toMatchObject({
       providerApiKey: LOCAL_API_KEY,
+      webhookSecret: LOCAL_WEBHOOK_SECRET,
       usesLocalSecrets: true,
       publicBaseUrl: "http://localhost:8082",
     });
-    expect(loadConfig({ APP_ENV: "local", PROVIDER_API_KEY: "short" })).toMatchObject({ providerApiKey: "short", usesLocalSecrets: false });
+    expect(loadConfig({ APP_ENV: "local", PROVIDER_API_KEY: "short", WEBHOOK_SECRET: "short" })).toMatchObject({ usesLocalSecrets: false });
+    expect(loadConfig({ APP_ENV: "local", PROVIDER_API_KEY: "short" })).toMatchObject({ webhookSecret: LOCAL_WEBHOOK_SECRET, usesLocalSecrets: true });
   });
 
-  it("requires the key and the public address everywhere else", () => {
-    expect(problemsOf({})).toEqual([expect.stringContaining("PROVIDER_API_KEY is required"), expect.stringContaining("PUBLIC_BASE_URL is required")]);
-    expect(problemsOf({ APP_ENV: "dev" })).toHaveLength(2);
+  it("requires both secrets and the public address everywhere else", () => {
+    expect(problemsOf({})).toEqual([
+      expect.stringContaining("PROVIDER_API_KEY is required"),
+      expect.stringContaining("WEBHOOK_SECRET is required"),
+      expect.stringContaining("PUBLIC_BASE_URL is required"),
+    ]);
+    expect(problemsOf({ APP_ENV: "dev" })).toHaveLength(3);
   });
 
-  it("refuses a short key and the local one, without printing either", () => {
-    expect(problemsOf(production({ PROVIDER_API_KEY: "short-key" }))).toEqual(["PROVIDER_API_KEY must have at least 16 characters"]);
-    const problems = problemsOf(production({ PROVIDER_API_KEY: LOCAL_API_KEY }));
-    expect(problems).toEqual(["PROVIDER_API_KEY must not be the local development value"]);
-    expect(problems.join()).not.toContain(LOCAL_API_KEY);
+  it.each([
+    ["PROVIDER_API_KEY", LOCAL_API_KEY],
+    ["WEBHOOK_SECRET", LOCAL_WEBHOOK_SECRET],
+  ])("refuses a short %s and the local one, without printing either", (name, local) => {
+    expect(problemsOf(production({ [name]: "short-value" }))).toEqual([`${name} must have at least 16 characters`]);
+    const problems = problemsOf(production({ [name]: local }));
+    expect(problems).toEqual([`${name} must not be the local development value`]);
+    expect(problems.join()).not.toContain(local);
+  });
+
+  it("takes another webhook URL, with the rules of the public address", () => {
+    expect(loadConfig(production({ WEBHOOK_URL: "https://payments.example.test/hooks" })).webhookUrl).toBe("https://payments.example.test/hooks");
+    expect(problemsOf(production({ WEBHOOK_URL: "https://payments.example.test/hooks?token=1" }))).toEqual([
+      "WEBHOOK_URL must be an http or https URL without a query or a fragment",
+    ]);
+    const login = problemsOf(production({ WEBHOOK_URL: "https://user:hunter2@payments.example.test/" }));
+    expect(login).toEqual(["WEBHOOK_URL must not contain a user name or a password"]);
+    expect(login.join()).not.toContain("hunter2");
   });
 
   it("takes the public address without its trailing slashes, and refuses anything but a plain http or https URL", () => {

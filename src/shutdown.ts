@@ -9,6 +9,10 @@ export interface ShutdownSteps {
   drain(): void;
   /** Stops accepting requests and finishes the ones in flight. */
   closeServer(): Promise<void>;
+  /** Stops the sweep that expires sessions, after the run that is going. */
+  stopSweeper(): Promise<void>;
+  /** Stops the webhook sender: waiting retries are dropped, an attempt in flight finishes. */
+  stopWebhooks(): Promise<void>;
 }
 
 export interface ShutdownOptions {
@@ -25,9 +29,9 @@ export interface ShutdownOptions {
  * Graceful shutdown on SIGTERM (Kubernetes) or SIGINT (a terminal), in two parts. The drain: readiness answers 503 at
  * once and the service keeps working for `delayMs`, because the load balancer needs a moment to stop sending requests
  * (without it, requests that arrive while the server closes fail with 502). Then the steps: stop accepting requests,
- * finish the ones in flight. A timer started with the drain exits with 1 when all of it takes longer than `delayMs`
- * plus `timeoutMs`, and it never keeps the process alive. A failing step exits with 1 as well. A second signal changes
- * nothing.
+ * finish the ones in flight, and only then stop the sweep and the webhook sender, which those last requests may still
+ * have fed. A timer started with the drain exits with 1 when all of it takes longer than `delayMs` plus `timeoutMs`,
+ * and it never keeps the process alive. A failing step exits with 1 as well. A second signal changes nothing.
  *
  * The dependencies come in as arguments, so the order and the timing can be tested with fake timers.
  */
@@ -49,6 +53,8 @@ export function createShutdown(steps: ShutdownSteps, options: ShutdownOptions): 
     try {
       if (delayMs > 0) await new Promise<void>((resolve) => setTimeout(resolve, delayMs));
       await steps.closeServer();
+      await steps.stopSweeper();
+      await steps.stopWebhooks();
       logger.info({}, "Stopped");
       clearTimeout(hardExit);
       exit(0);
