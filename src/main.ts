@@ -1,20 +1,9 @@
-import { MemoryStore } from "./adapters/memory/memory-store.js";
-import { randomIds, systemClock } from "./adapters/system.js";
-import { PeriodicJob } from "./adapters/timers.js";
-import { fetchPost } from "./adapters/webhooks/fetch-post.js";
-import { WebhookSender } from "./adapters/webhooks/webhook-sender.js";
+import { composeProvider } from "./compose.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
-import { CompleteCheckout, CreateCheckoutSession, ExpireSessions, GetCheckoutSession } from "./usecases/checkout-sessions.js";
-import type { UseCaseDeps } from "./usecases/ports.js";
-import { GetEvent } from "./usecases/test-mode.js";
-import { buildApp } from "./web/app.js";
 
-// Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
-
-// Sessions nobody opens again expire within this long after their time; reading one expires it at once.
-const SWEEP_EVERY_MS = 60_000;
+// Starts what compose.ts builds and stops it again on a signal; process-level things only.
 
 async function main(): Promise<void> {
   let config;
@@ -32,52 +21,22 @@ async function main(): Promise<void> {
   if (config.usesLocalSecrets) {
     logger.warn({}, "PROVIDER_API_KEY or WEBHOOK_SECRET is not set: using the local development value (APP_ENV=local)");
   }
-  logger.info({ cap: config.storeCap }, "Everything is kept in memory: a restart forgets every session");
+  logger.info({ cap: config.storeCap }, "Everything is kept in memory: a restart forgets every session and payout");
 
-  const store = new MemoryStore(config.storeCap);
-  const webhooks = new WebhookSender({
-    url: config.webhookUrl,
-    secret: config.webhookSecret,
-    post: fetchPost,
-    clock: systemClock,
-    logger,
-    // The memory store answers at once; a failure here only loses the progress that GET /v1/events shows.
-    report: (eventId, delivery) => void store.setDelivery(eventId, delivery),
-  });
-  const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, webhooks, logger };
-  const useCases = {
-    createCheckoutSession: new CreateCheckoutSession(deps, config.checkoutTtlMinutes),
-    getCheckoutSession: new GetCheckoutSession(deps),
-    completeCheckout: new CompleteCheckout(deps),
-    getEvent: new GetEvent(deps),
-  };
-  const expireSessions = new ExpireSessions(deps);
-  const sweeper = new PeriodicJob({ name: "expire sessions", everyMs: SWEEP_EVERY_MS, run: () => expireSessions.execute(), logger });
-
-  // True from the first SIGTERM on; the readiness probe reads it.
-  let shuttingDown = false;
-
-  const app = buildApp({
-    logger,
-    useCases,
-    apiKey: config.providerApiKey,
-    publicBaseUrl: config.publicBaseUrl,
-    health: { isDraining: () => shuttingDown },
-  });
-  await app.listen({ host: "0.0.0.0", port: config.port });
-  sweeper.start();
+  const provider = composeProvider(config, { logger });
+  await provider.app.listen({ host: "0.0.0.0", port: config.port });
+  provider.sweeper.start();
 
   // Graceful shutdown (SIGTERM from Kubernetes, SIGINT from a terminal); order and timing are in src/shutdown.ts.
   const shutdown = createShutdown(
     {
-      drain: () => {
-        shuttingDown = true;
-      },
+      drain: provider.drain,
       closeServer: async () => {
-        await app.close();
+        await provider.app.close();
       },
-      stopSweeper: () => sweeper.stop(),
-      stopWebhooks: () => webhooks.stop(),
+      stopSweeper: () => provider.sweeper.stop(),
+      stopPayouts: () => provider.scheduler.stop(),
+      stopWebhooks: () => provider.webhooks.stop(),
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );

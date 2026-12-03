@@ -31,10 +31,14 @@ payments, not its flows. In short:
   shop's success or cancel URL; a session that already ended shows a `409` page saying how. Every value on the page is
   escaped, it loads nothing from anywhere (`Content-Security-Policy: default-src 'none'`), and no log line holds a
   session's whole id.
-- Every change of a session that the merchant did not make itself becomes a thin webhook to `WEBHOOK_URL`, signed
-  `Provider-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`. A failed delivery is retried after
-  1 s, doubling each time, up to 8 attempts, then given up with an error in the log. The events of one session go out
-  in order. `GET /v1/events/{id}` shows an event and how its delivery is going.
+- `POST /v1/payouts` needs an `Idempotency-Key` as well, and a `destination` (the receiving account, 1 to 200
+  characters). The payout starts `pending` and settles `PAYOUT_DELAY_MS` later, once: `paid`, or `failed` with
+  `failureReason: "declined"` when the test mode declines payouts at that moment. A repeated request never pays twice.
+  `PUT /v1/test-mode` switches that mode for every payout still pending; `GET` reads it.
+- Every change of a session or payout that the merchant did not make itself becomes a thin webhook to `WEBHOOK_URL`,
+  signed `Provider-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`. A failed delivery is retried
+  after 1 s, doubling each time, up to 8 attempts, then given up with an error in the log. The events of one session or
+  payout go out in order. `GET /v1/events/{id}` shows an event and how its delivery is going.
 
 ## Configuration
 
@@ -53,7 +57,8 @@ secret ones from the Secret `payment-provider-env`, which the pipeline makes fro
 | `WEBHOOK_URL` | `http://payments:8080/v1/webhooks/payment-provider` | no | Where the events are posted (http or https, no query, no user name or password) |
 | `PUBLIC_BASE_URL` | required (`http://localhost:<PORT>` when `local`) | no | Where the buyer's browser reaches the payment pages (through the gateway); every session's `url` starts with it. http or https, no query, no user name or password |
 | `CHECKOUT_TTL_MINUTES` | `30` | no | How long a session stays open (1 to 1440) |
-| `STORE_CAP` | `10000` | no | Sessions the in-memory store keeps at most (10 to 1 000 000) |
+| `STORE_CAP` | `10000` | no | Sessions, and separately payouts, the in-memory store keeps at most (10 to 1 000 000) |
+| `PAYOUT_DELAY_MS` | `2000` | no | How long a payout stays pending before it settles (0 to 3 600 000) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `local`) | no | Drain delay after SIGTERM, 0 to 15000 (see "Shutdown") |
 
 The API key, the webhook secret and the signatures are never logged, and a session appears in the logs only by the
@@ -62,15 +67,16 @@ first 6 characters of its id (the whole id opens its payment page). As a second 
 
 ## State is in memory
 
-A team decision: the provider keeps its sessions, idempotency keys and events in memory, behind a port with an
-in-memory adapter (`src/adapters/memory`), because a stand-in for an outside provider needs no database. What follows:
+A team decision: the provider keeps its sessions, payouts, idempotency keys, events and the test mode in memory, behind
+a port with an in-memory adapter (`src/adapters/memory`), because a stand-in for an outside provider needs no database.
+What follows:
 
-- **A restart forgets everything.** `GET` then answers `404` for a session made before it, and the events still
-  waiting for a retry are lost. The payments service expires its own pending deposits; `contracts/README.md` tells its
-  authors so.
-- **The store is bounded.** It keeps at most `STORE_CAP` sessions. A new one makes room by dropping the oldest
-  finished session with its key and its events; when every stored one is still open, the answer is
-  `503 capacity_exceeded` with `Retry-After: 60`.
+- **A restart forgets everything.** `GET` then answers `404` for a session or payout made before it, a payout still
+  pending never settles, the test mode is off again, and the events still waiting for a retry are lost. The payments
+  service expires its own pending deposits; `contracts/README.md` tells its authors so.
+- **The store is bounded.** It keeps at most `STORE_CAP` sessions and, apart from them, as many payouts. A new one makes
+  room by dropping the oldest finished one of its kind with its key and its events; when every stored one is still open
+  (or pending), the answer is `503 capacity_exceeded` with `Retry-After: 60`.
 - **Nobody needs to look.** A session past its time turns `expired` when it is read or its page is opened, and a sweep
   every minute expires the ones nobody looks at, so their event goes out too.
 - **One replica.** A second Pod would hold other sessions, so the chart allows exactly one, updated with `Recreate`.
@@ -79,9 +85,10 @@ in-memory adapter (`src/adapters/memory`), because a stand-in for an outside pro
 
 On SIGTERM (Kubernetes) or SIGINT the service first answers `503` on `/health/ready` and keeps serving for
 `SHUTDOWN_DELAY_MS`, so the load balancer stops sending requests; then it stops accepting connections and finishes the
-requests in flight. Only then does it stop the sweep and the webhook sender: an attempt in flight finishes, retries that
-are still waiting are dropped and logged. A second signal changes nothing. A timer ends the process with exit code 1 when all that takes more
-than the delay plus 10 seconds. The sequence is in `src/shutdown.ts` and is tested with fake timers.
+requests in flight. Only then does it stop the sweep, the payout timers and the webhook sender: what runs finishes,
+payouts and retries that are still waiting are dropped and logged. A second signal changes nothing. A timer ends the
+process with exit code 1 when all that takes more than the delay plus 10 seconds. The sequence is in `src/shutdown.ts`
+and is tested with fake timers.
 
 ## Run locally
 
@@ -98,9 +105,15 @@ A local run takes the API key `provider-local-api-key` and signs with `provider-
 posts to a payments service on the host at port 8083. For example:
 
 ```bash
-curl -s -X POST http://localhost:8082/v1/checkout-sessions \
-  -H 'Authorization: Bearer provider-local-api-key' -H 'Idempotency-Key: try-1' -H 'Content-Type: application/json' \
+P=http://localhost:8082; AUTH='Authorization: Bearer provider-local-api-key'; JSON='Content-Type: application/json'
+curl -s -X POST $P/v1/checkout-sessions -H "$AUTH" -H 'Idempotency-Key: try-1' -H "$JSON" \
   -d '{"amount":1250,"currency":"EUR","successUrl":"http://localhost:5173/done","cancelUrl":"http://localhost:5173/cancelled"}'
+# Open the "url" of the answer and press Pay or Decline, then read the session again:
+curl -s $P/v1/checkout-sessions/<id> -H "$AUTH"
+# Payouts fail from now on, until the switch is set back to false:
+curl -s -X PUT $P/v1/test-mode -H "$AUTH" -H "$JSON" -d '{"declinePayouts":true}'
+curl -s -X POST $P/v1/payouts -H "$AUTH" -H 'Idempotency-Key: try-2' -H "$JSON" \
+  -d '{"amount":5000,"currency":"EUR","destination":"acct-1"}'
 ```
 
 ## Tests
@@ -111,15 +124,27 @@ npm run typecheck
 npm test                         # every test; npm test -- --coverage for the coverage report (80 % gate)
 ```
 
+Nothing needs Docker or the network: where HTTP is real, the test starts a receiver on a free localhost port.
+
+| Where | What it shows |
+|---|---|
+| `tests/domain.test.ts` | The input rules, how sessions and payouts may change state, the fingerprint, the signature against the worked example of `contracts/README.md` |
+| `tests/usecases/` | Idempotency (a repeat, another body, two requests at once), expiry when read and by the sweep, payouts settled once and by the test mode of that moment, the caps |
+| `tests/web/` | Every status the API and the payment page give (`303`, `400`, `401`, `404`, `409`, `413`, `414`, `415`, `503`), the key check, the escaped page and its CSP |
+| `tests/adapters/` | The store's caps per kind, the timers, the webhook sender with fake timers (backoff, give-up, order, stop) and over real HTTP (signature, no redirect, timeout) |
+| `tests/contracts/` | `contracts/openapi.yaml` lists exactly the routes served, every answer in every state matches it, and its limits and those of `contracts/README.md` are the code's |
+| `tests/flows.test.ts` | A deposit (FL-B) and a withdrawal (FL-C) as payments sees them, against the provider wired by `src/compose.ts`, and what a restart forgets |
+| `tests/logging.test.ts` | A whole deposit and withdrawal leave no key, secret, signature, metadata or full session id in the log, yet the log tells what happened |
+
 ## Layout (Clean Architecture)
 
 | Folder | Holds | May import |
 |---|---|---|
-| `src/domain` | Sessions, events, the signature function, the input rules and the idempotency fingerprint; no I/O | nothing outside the domain (the Node.js standard library for `crypto`) |
+| `src/domain` | Sessions, payouts, events, the signature function, the input rules and the idempotency fingerprint; no I/O | nothing outside the domain (the Node.js standard library for `crypto`) |
 | `src/usecases` | One class per use case, the ports (interfaces) | the domain |
-| `src/adapters` | The bounded in-memory store, the webhook sender (with its fetch port), the timers, the ids and the clock | use cases and domain |
+| `src/adapters` | The bounded in-memory store, the webhook sender (with its fetch port), the sweep and payout timers, the ids and the clock | use cases and domain |
 | `src/web` | Fastify routes, the API key check, the payment page, problem details | use cases and domain |
-| `src/config.ts`, `src/main.ts` | Validated configuration; the composition root | everything |
+| `src/config.ts`, `src/compose.ts`, `src/main.ts` | Validated configuration; the composition root, which builds everything without starting it; the process start | everything |
 | `src/shutdown.ts` | The shutdown sequence; its steps are passed in, so it is tested with fake timers | the logger port |
 | `helm` | Chart with dev and prod values, a NetworkPolicy (off by default) and a `helm test` smoke test | |
 
@@ -137,3 +162,31 @@ those pods), and every API call needs the key.
 `PUBLIC_BASE_URL` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>` from the
 organization variable `PUBLIC_HOST`. A deploy without it stops at start with "PUBLIC_BASE_URL is required", so the Pod
 restarts and the release rolls back, instead of handing out payment pages on localhost.
+
+## Known limitations
+
+- A restart forgets everything, and only one replica can run (see "State is in memory").
+- One merchant with one key, euros only. No refunds, no card data and no 3-D Secure: paying is pressing a button.
+- Whoever holds a payment page's link can pay or decline that session; the 144 random bits of its id are the only lock.
+- Webhooks arrive at least once, in order only per session or payout; payments deduplicates by the event id.
+
+## Implementation notes
+
+What bit while building this, and where the code deals with it:
+
+- **Fastify's Ajv converts types and drops unknown fields by default.** For amounts of money that is wrong (`"1250"`
+  would pass as a number), so `src/web/app.ts` turns off `coerceTypes` and `removeAdditional`: both are a `400`.
+- **Fastify parses `text/plain` itself.** Such a body reaches the schema as a string and fails as a `400`; a body type
+  it has no parser for, such as `application/xml`, is the `415`.
+- **Fastify decodes `%`-escapes before it routes** (`/%76%31/test-mode` reaches `/v1/test-mode`), so the key check
+  looks at the matched route and the decoded path, never at the raw URL (`src/web/auth.ts`).
+- **An id over 100 characters never reaches the schema**: the router answers `414` first (its `maxParamLength`).
+  Fastify's own message repeats the URL, which holds the id, so the problem gets a fixed text (`src/web/problems.ts`).
+- **Chrome checks the page's `form-action` on the redirect after the form, too**, so the CSP lists the origins of the
+  session's return URLs as well, or the buyer would never get back to the shop (`src/web/checkout-page.ts`).
+- **Node's fetch follows redirects unless told not to.** The webhook POST uses `redirect: "manual"`, so the signed body
+  goes only to `WEBHOOK_URL` (`src/adapters/webhooks/fetch-post.ts`).
+- **Two settlements of one payout must not both win.** The store replaces a payout only while it is still `pending`
+  (a compare-and-set), so one payout sends one event (`src/adapters/memory/memory-store.ts`).
+- **Fake timers and `stop()`**: call `stop()`, then advance the timers, then await it; awaiting first hangs the test,
+  since the wait it is stuck in only ends when time moves.

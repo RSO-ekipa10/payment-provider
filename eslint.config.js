@@ -31,7 +31,7 @@ export default defineConfig(
         {
           paths: frameworks.map((name) => ({ name, message: "The domain stays pure: no framework, no driver." })),
           patterns: [
-            { group: [...outer(["usecases", "adapters", "web"]), "**/config.js", "**/main.js"], message: "The domain imports no outer layer." },
+            { group: [...outer(["usecases", "adapters", "web"]), "**/config.js", "**/main.js", "**/compose.js"], message: "The domain imports no outer layer." },
           ],
         },
       ],
@@ -44,7 +44,7 @@ export default defineConfig(
         "error",
         {
           paths: frameworks.map((name) => ({ name, message: "Use cases depend on ports, not on frameworks." })),
-          patterns: [{ group: [...outer(["adapters", "web"]), "**/config.js", "**/main.js"], message: "Use cases import the domain and their ports only." }],
+          patterns: [{ group: [...outer(["adapters", "web"]), "**/config.js", "**/main.js", "**/compose.js"], message: "Use cases import the domain and their ports only." }],
         },
       ],
     },
@@ -52,7 +52,7 @@ export default defineConfig(
   {
     files: ["src/adapters/**/*.ts"],
     rules: {
-      "no-restricted-imports": ["error", { patterns: [{ group: ["**/web/**", "../web", "../../web", "**/main.js"], message: "Adapters never import the web layer." }] }],
+      "no-restricted-imports": ["error", { patterns: [{ group: ["**/web/**", "../web", "../../web", "**/main.js", "**/compose.js"], message: "Adapters import neither the web layer nor the composition." }] }],
     },
   },
   {

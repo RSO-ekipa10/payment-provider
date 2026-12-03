@@ -23,7 +23,7 @@ describe("CreateCheckoutSession", () => {
     const again = await core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: reordered as ReturnType<typeof sessionBody> });
 
     expect(again).toEqual({ session: first, replayed: true });
-    expect(core.store.sizes()).toEqual({ sessions: 1, keys: 1, events: 0 });
+    expect(core.store.sizes()).toEqual({ sessions: 1, payouts: 0, keys: 1, events: 0 });
   });
 
   it("takes missing metadata for empty metadata", async () => {

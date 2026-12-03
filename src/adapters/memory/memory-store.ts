@@ -1,9 +1,10 @@
 import { initialDelivery } from "../../domain/event.js";
 import type { Delivery, ProviderEvent } from "../../domain/event.js";
+import type { Payout, PayoutStatus } from "../../domain/payout.js";
 import type { CheckoutSession, SessionStatus } from "../../domain/session.js";
-import type { Created, Store, StoredEvent } from "../../usecases/ports.js";
+import type { Created, Store, StoredEvent, TestMode } from "../../usecases/ports.js";
 
-/** How many sessions the store keeps at most. */
+/** How many sessions, and separately how many payouts, the store keeps at most. */
 export const DEFAULT_CAP = 10_000;
 
 /** What an Idempotency-Key remembers: the request it came with and the resource that request made. */
@@ -14,21 +15,23 @@ interface KeyEntry {
 
 /**
  * The provider's state in memory (a team decision): a restart forgets it, and the payments service expires its own
- * pending deposits. It is bounded: with `cap` sessions stored, a new one makes room by dropping the oldest finished
- * session with its key and its events. When every stored session is still open there is nothing to drop, the store
- * answers "full" and the caller gets a 503, so memory never grows without end. Events live and go with their session,
- * so the same cap bounds them.
+ * pending deposits. It is bounded, sessions and payouts each on their own: with `cap` of one kind stored, a new one
+ * makes room by dropping the oldest finished one of that kind with its key and its events. When every stored one is
+ * still open (or pending) there is nothing to drop, the store answers "full" and the caller gets a 503, so memory never
+ * grows without end. Events live and go with their session or payout, so the same caps bound them.
  */
 export class MemoryStore implements Store {
   // Maps iterate in insertion order, so the first finished session found is the oldest one.
   private readonly sessions = new Map<string, CheckoutSession>();
-  /** "session:<Idempotency-Key>" to its entry. */
+  private readonly payouts = new Map<string, Payout>();
+  /** "session:<Idempotency-Key>" or "payout:<Idempotency-Key>" to its entry: one key may serve both kinds. */
   private readonly keys = new Map<string, KeyEntry>();
-  /** Session id back to its key, so both go together. */
+  /** Resource id back to its key, so both go together. */
   private readonly keyOf = new Map<string, string>();
   private readonly events = new Map<string, StoredEvent>();
-  /** The ids of the events about each session. */
+  /** The ids of the events about each session or payout. */
   private readonly eventsOf = new Map<string, string[]>();
+  private testMode: TestMode = { declinePayouts: false };
 
   constructor(private readonly cap: number = DEFAULT_CAP) {}
 
@@ -41,14 +44,24 @@ export class MemoryStore implements Store {
   }
 
   saveSession(session: CheckoutSession, expected: SessionStatus): Promise<boolean> {
-    if (this.sessions.get(session.id)?.status !== expected) return Promise.resolve(false);
-    this.sessions.set(session.id, session);
-    return Promise.resolve(true);
+    return Promise.resolve(this.replaceIf(this.sessions, session, expected));
   }
 
   dueSessions(now: Date): Promise<CheckoutSession[]> {
     const due = [...this.sessions.values()].filter((session) => session.status === "open" && session.expiresAt.getTime() <= now.getTime());
     return Promise.resolve(due);
+  }
+
+  createPayout(key: string, fingerprint: string, payout: Payout): Promise<Created<Payout>> {
+    return Promise.resolve(this.createIdempotent(this.payouts, `payout:${key}`, fingerprint, payout, (stored) => stored.status !== "pending"));
+  }
+
+  getPayout(id: string): Promise<Payout | null> {
+    return Promise.resolve(this.payouts.get(id) ?? null);
+  }
+
+  savePayout(payout: Payout, expected: PayoutStatus): Promise<boolean> {
+    return Promise.resolve(this.replaceIf(this.payouts, payout, expected));
   }
 
   saveEvent(event: ProviderEvent): Promise<void> {
@@ -68,9 +81,26 @@ export class MemoryStore implements Store {
     return Promise.resolve();
   }
 
+  // Copies both ways: a caller holding the object cannot change the switch behind the store's back.
+  getTestMode(): Promise<TestMode> {
+    return Promise.resolve({ ...this.testMode });
+  }
+
+  setTestMode({ declinePayouts }: TestMode): Promise<void> {
+    this.testMode = { declinePayouts };
+    return Promise.resolve();
+  }
+
   /** How much is held, for the tests. */
-  sizes(): { sessions: number; keys: number; events: number } {
-    return { sessions: this.sessions.size, keys: this.keys.size, events: this.events.size };
+  sizes(): { sessions: number; payouts: number; keys: number; events: number } {
+    return { sessions: this.sessions.size, payouts: this.payouts.size, keys: this.keys.size, events: this.events.size };
+  }
+
+  /** A compare-and-set on the status: the replacement lands only if nobody changed the resource meanwhile. */
+  private replaceIf<T extends { id: string; status: string }>(table: Map<string, T>, resource: T, expected: T["status"]): boolean {
+    if (table.get(resource.id)?.status !== expected) return false;
+    table.set(resource.id, resource);
+    return true;
   }
 
   private createIdempotent<T extends { id: string }>(

@@ -20,7 +20,9 @@ export interface Config {
   /** Where browsers reach the payment pages, without a trailing slash; every session's "url" starts with it. */
   publicBaseUrl: string;
   checkoutTtlMinutes: number;
-  /** How many sessions the in-memory store keeps at most. */
+  /** How long a payout stays pending before it is paid or declined. */
+  payoutDelayMs: number;
+  /** How many sessions, and how many payouts, the in-memory store keeps at most. */
   storeCap: number;
   /**
    * After SIGTERM the service answers 503 on the readiness probe and keeps serving for this long, so the load balancer
@@ -117,6 +119,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     webhookUrl,
     publicBaseUrl,
     checkoutTtlMinutes: integer("CHECKOUT_TTL_MINUTES", 30, 1, 1440),
+    payoutDelayMs: integer("PAYOUT_DELAY_MS", 2000, 0, 3_600_000),
     storeCap: integer("STORE_CAP", 10_000, 10, 1_000_000),
     // A local run gets no traffic routed to it, so it does not wait.
     shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),

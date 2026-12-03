@@ -10,7 +10,8 @@ export default defineConfig({
     coverage: {
       provider: "v8",
       include: ["src/**/*.ts"],
-      // Not measured: the composition root (the local start runs it for real) and the file with interfaces only.
+      // Not measured: the process start (the local start runs it for real) and the file with interfaces only. The
+      // wiring in src/compose.ts is: the flow tests run it.
       exclude: ["src/main.ts", "src/usecases/ports.ts"],
       reporter: ["text", "lcov", "json-summary"],
       reportsDirectory: "coverage",

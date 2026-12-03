@@ -1,4 +1,37 @@
-import type { Logger } from "../usecases/ports.js";
+import type { Logger, Scheduler } from "../usecases/ports.js";
+
+/** Runs each task once, after its delay. A task that fails is logged and stops nothing. */
+export class TimerScheduler implements Scheduler {
+  private readonly waiting = new Set<NodeJS.Timeout>();
+  private readonly running = new Set<Promise<void>>();
+  private stopped = false;
+
+  constructor(private readonly logger: Logger) {}
+
+  after(delayMs: number, task: () => Promise<void> | void): void {
+    if (this.stopped) return;
+    const timer = setTimeout(() => {
+      this.waiting.delete(timer);
+      const run: Promise<void> = Promise.resolve()
+        .then(task)
+        .catch((error: unknown) => this.logger.error({ err: error }, "A scheduled task failed"))
+        .finally(() => this.running.delete(run));
+      this.running.add(run);
+    }, delayMs);
+    // A task still waiting must not keep the process alive.
+    timer.unref();
+    this.waiting.add(timer);
+  }
+
+  /** Drops the tasks that have not started, with a log line, and waits for those that run now. */
+  async stop(): Promise<void> {
+    this.stopped = true;
+    for (const timer of this.waiting) clearTimeout(timer);
+    if (this.waiting.size > 0) this.logger.warn({ dropped: this.waiting.size }, "Scheduled tasks were dropped at shutdown");
+    this.waiting.clear();
+    await Promise.all(this.running);
+  }
+}
 
 /** Runs a job on every tick, one run at a time: while a run is going, the tick is skipped. */
 export class PeriodicJob {
