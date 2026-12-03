@@ -1,0 +1,7 @@
+apiVersion: v2
+name: payment-provider
+description: Mock payment provider of Chance (checkout sessions, payouts and signed webhooks), standing in for an external provider.
+type: application
+# Bump the chart version with every chart change; the pipeline sets the image tag (sha-<commit>).
+version: 0.1.0
+appVersion: "0.1.0"
