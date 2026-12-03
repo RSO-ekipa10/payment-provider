@@ -61,6 +61,18 @@ describe("CreateCheckoutSession", () => {
     expect(core.store.sizes().sessions).toBe(1);
   });
 
+  it("is unavailable while the store is full of open sessions, and makes room by dropping the oldest finished one", async () => {
+    const core = createCore({ cap: 2 });
+    const first = await openSession(core, "k1");
+    await openSession(core, "k2");
+    await expect(openSession(core, "k3")).rejects.toMatchObject({ kind: "unavailable", code: "capacity_exceeded" });
+
+    await core.useCases.completeCheckout.execute({ id: first.id, outcome: "completed" });
+
+    await expect(openSession(core, "k3")).resolves.toMatchObject({ status: "open" });
+    await expect(core.store.getSession(first.id)).resolves.toBeNull();
+  });
+
   it("refuses a bad key and a bad body with an error naming the field", async () => {
     const { useCases, store } = createCore();
 
@@ -107,5 +119,70 @@ describe("GetCheckoutSession", () => {
     const again = await core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: sessionBody() });
 
     expect(again).toMatchObject({ replayed: true, session: { status: "expired" } });
+  });
+});
+
+describe("CompleteCheckout", () => {
+  it.each([
+    ["completed", "completed"],
+    ["declined", "declined"],
+  ] as const)("ends an open session as %s", async (outcome, status) => {
+    const core = createCore();
+    const session = await openSession(core);
+
+    await expect(core.useCases.completeCheckout.execute({ id: session.id, outcome })).resolves.toMatchObject({ id: session.id, status });
+
+    await expect(core.store.getSession(session.id)).resolves.toMatchObject({ status });
+    expect(core.logger.lines.at(-1)).toMatchObject({ fields: { session: "cs_000", outcome } });
+  });
+
+  it("changes a session once: any later button answers SessionNotOpen with the state it ended in", async () => {
+    const core = createCore();
+    const session = await openSession(core);
+    await core.useCases.completeCheckout.execute({ id: session.id, outcome: "declined" });
+
+    for (const outcome of ["completed", "declined"] as const) {
+      await expect(core.useCases.completeCheckout.execute({ id: session.id, outcome })).rejects.toMatchObject({
+        kind: "conflict",
+        code: "session_not_open",
+        session: { status: "declined" },
+      });
+    }
+  });
+
+  it("lets only one of two clicks at the same moment win, and shows the loser the winner's result", async () => {
+    const core = createCore();
+    const session = await openSession(core);
+
+    const settled = await Promise.allSettled([
+      core.useCases.completeCheckout.execute({ id: session.id, outcome: "completed" }),
+      core.useCases.completeCheckout.execute({ id: session.id, outcome: "declined" }),
+    ]);
+
+    const won = settled.find((result) => result.status === "fulfilled");
+    const lost = settled.find((result) => result.status === "rejected");
+    expect(won).toBeDefined();
+    expect(lost).toMatchObject({ reason: { code: "session_not_open", session: { status: won?.status === "fulfilled" ? won.value.status : "" } } });
+  });
+
+  it("does not pay a session past its time: it expires, and the buyer learns so", async () => {
+    const core = createCore({ ttlMinutes: 30 });
+    const session = await openSession(core);
+    core.clock.advanceMinutes(30);
+
+    await expect(core.useCases.completeCheckout.execute({ id: session.id, outcome: "completed" })).rejects.toMatchObject({
+      code: "session_not_open",
+      session: { status: "expired" },
+    });
+    await expect(core.store.getSession(session.id)).resolves.toMatchObject({ status: "expired" });
+  });
+
+  it("answers not_found for a session nobody knows", async () => {
+    const core = createCore();
+
+    await expect(core.useCases.completeCheckout.execute({ id: "cs_unknown", outcome: "completed" })).rejects.toMatchObject({
+      kind: "not_found",
+      code: "session_not_found",
+    });
   });
 });

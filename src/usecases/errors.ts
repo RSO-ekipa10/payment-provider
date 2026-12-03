@@ -1,4 +1,5 @@
 import { DomainError } from "../domain/errors.js";
+import type { CheckoutSession } from "../domain/session.js";
 
 // Errors of the use cases, free of HTTP; only src/web turns them into status codes.
 export type UseCaseErrorKind = "validation" | "not_found" | "conflict" | "unavailable";
@@ -43,6 +44,13 @@ export class Conflict extends UseCaseError {
 export class Unavailable extends UseCaseError {
   constructor(code: string, message: string) {
     super("unavailable", code, message);
+  }
+}
+
+/** The buyer's buttons can no longer change this session; the page shows the state it ended in. */
+export class SessionNotOpen extends Conflict {
+  constructor(readonly session: CheckoutSession) {
+    super("session_not_open", `The payment is ${session.status} and cannot change any more`);
   }
 }
 

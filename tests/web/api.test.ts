@@ -36,6 +36,12 @@ describe("health", () => {
 });
 
 describe("the API key", () => {
+  it("is not needed for the health probes and the payment page", async () => {
+    const h = await createHarness();
+    for (const url of ["/health/startup", "/health/ready", "/health/live"]) expect((await h.call({ method: "GET", url })).statusCode, url).toBe(200);
+    expect((await h.call({ method: "GET", url: "/checkout/cs_000000000000000000000001" })).statusCode).toBe(404);
+  });
+
   it("guards every /v1 path, one without a route too, before the body is looked at", async () => {
     const h = await createHarness();
     const without = await h.call({ method: "POST", url: "/v1/checkout-sessions", payload: { not: "valid" } });

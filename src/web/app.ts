@@ -6,6 +6,7 @@ import { apiKeyAuth, isApiRequest } from "./auth.js";
 import type { UseCases } from "./context.js";
 import { frameworkErrorHandler, registerProblemHandlers } from "./problems.js";
 import { registerApiRoutes } from "./routes/api.js";
+import { registerCheckoutRoutes } from "./routes/checkout.js";
 import { registerHealthRoutes } from "./routes/health.js";
 import type { HealthChecks } from "./routes/health.js";
 
@@ -69,6 +70,7 @@ export function buildApp(deps: WebDeps): FastifyInstance {
   registerProblemHandlers(app);
   registerHealthRoutes(app, deps.health);
   registerApiRoutes(app, deps.useCases, deps.publicBaseUrl);
+  registerCheckoutRoutes(app, deps.useCases);
 
   return app;
 }

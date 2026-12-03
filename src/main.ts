@@ -3,7 +3,7 @@ import { randomIds, systemClock } from "./adapters/system.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
-import { CreateCheckoutSession, GetCheckoutSession } from "./usecases/checkout-sessions.js";
+import { CompleteCheckout, CreateCheckoutSession, GetCheckoutSession } from "./usecases/checkout-sessions.js";
 import type { UseCaseDeps } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 
@@ -30,6 +30,7 @@ async function main(): Promise<void> {
   const useCases = {
     createCheckoutSession: new CreateCheckoutSession(deps, config.checkoutTtlMinutes),
     getCheckoutSession: new GetCheckoutSession(deps),
+    completeCheckout: new CompleteCheckout(deps),
   };
 
   // True from the first SIGTERM on; the readiness probe reads it.

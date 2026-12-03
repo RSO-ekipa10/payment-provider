@@ -67,6 +67,8 @@ export const schemas = {
     response: { 200: session, 201: session, ...errorResponses },
   },
   getSession: { params: idParams, response: { 200: session, ...errorResponses } },
+  // The payment page answers HTML, so no response schema; its id is checked like everywhere else.
+  page: { params: idParams },
   health: {
     response: {
       200: { type: "object", properties: { status: { type: "string" } } },
