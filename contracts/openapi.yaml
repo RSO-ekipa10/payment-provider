@@ -1,0 +1,757 @@
+openapi: 3.1.0
+info:
+  title: Chance mock payment provider API
+  version: 0.1.0
+  description: |
+    A stand-in for an external payment provider. It is deployed on its own, and the payments service of Chance is its
+    only caller. It behaves like a real provider in test mode: the merchant opens a **checkout session** (a payment
+    that a buyer confirms on the provider's payment page) or sends a **payout** (money to an account), and learns the
+    outcome from a signed **webhook**.
+
+    - Each `/v1` call carries `Authorization: Bearer <API key>`. There is one merchant with one key. The payment page
+      (`/checkout/...`) needs no key, as with a real provider: the link alone lets its holder pay or decline.
+    - `POST /v1/checkout-sessions` and `POST /v1/payouts` require an `Idempotency-Key` header. Repeating a key with an
+      identical body gives back the object of the first request (`200` rather than `201`); repeating it with a
+      different body is `409`. A key lives as long as the session or payout it made.
+    - Errors are RFC 9457 `application/problem+json`.
+    - Webhooks are thin: they name the event and the object, and the receiver reads the object back through this API.
+      They are listed under `webhooks`; `contracts/README.md` explains the signature with a worked test vector.
+    - Everything lives in memory. A restart forgets all sessions, payouts and events, and the number of sessions and
+      payouts kept is capped (finished ones go first, oldest first). The payments service expires its own pending
+      deposits.
+    - Amounts are whole cents (`1250` means 12.50 EUR), from 1 to 1 000 000, and `EUR` is the only currency.
+servers:
+  - url: http://localhost:8080
+    description: Local run
+tags:
+  - name: Checkout sessions
+    description: Payments a buyer confirms on the payment page
+  - name: Payouts
+    description: Money sent to an account
+  - name: Test mode
+    description: Switches for demonstrations
+  - name: Events
+    description: Webhook events, for troubleshooting
+  - name: Payment page
+    description: The public HTML page of a checkout session
+  - name: Health
+    description: Kubernetes probes
+security:
+  - apiKey: []
+
+paths:
+  /v1/checkout-sessions:
+    post:
+      tags: [Checkout sessions]
+      operationId: createCheckoutSession
+      summary: Open a checkout session
+      description: |
+        Opens a session and answers with it, including the `url` of its payment page. The session expires after
+        `CHECKOUT_TTL_MINUTES` (30 by default). It ends when the buyer pays or declines or when its time runs out, and
+        the provider then sends `checkout.session.completed`, `checkout.session.declined` or
+        `checkout.session.expired`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateCheckoutSessionRequest'
+      responses:
+        '201':
+          description: The new session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutSession'
+        '200':
+          description: This Idempotency-Key came before with the same body; the session it made, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutSession'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '503':
+          $ref: '#/components/responses/AtCapacity'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+  /v1/checkout-sessions/{id}:
+    get:
+      tags: [Checkout sessions]
+      operationId: getCheckoutSession
+      summary: Read a checkout session
+      description: Reading a session whose time has run out makes it `expired` and sends its event.
+      parameters:
+        - $ref: '#/components/parameters/ObjectId'
+      responses:
+        '200':
+          description: The session
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CheckoutSession'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
+
+  /v1/payouts:
+    post:
+      tags: [Payouts]
+      operationId: createPayout
+      summary: Send a payout
+      description: |
+        Creates a payout in the state `pending`. `PAYOUT_DELAY_MS` later (2000 by default) it becomes `paid`, or
+        `failed` with the reason `declined` if the test mode declines payouts at that moment; the provider then sends
+        `payout.paid` or `payout.failed`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreatePayoutRequest'
+      responses:
+        '201':
+          description: The new payout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payout'
+        '200':
+          description: This Idempotency-Key came before with the same body; the payout it made, as it is now
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payout'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '409':
+          $ref: '#/components/responses/IdempotencyConflict'
+        '503':
+          $ref: '#/components/responses/AtCapacity'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+  /v1/payouts/{id}:
+    get:
+      tags: [Payouts]
+      operationId: getPayout
+      summary: Read a payout
+      parameters:
+        - $ref: '#/components/parameters/ObjectId'
+      responses:
+        '200':
+          description: The payout
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Payout'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
+
+  /v1/test-mode:
+    get:
+      tags: [Test mode]
+      operationId: getTestMode
+      summary: Read the test mode
+      responses:
+        '200':
+          description: The switches
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestMode'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+    put:
+      tags: [Test mode]
+      operationId: setTestMode
+      summary: Set the test mode
+      description: |
+        While `declinePayouts` is on, every payout that settles fails with the reason `declined`, including payouts
+        that were already pending when it was switched on. That is how the withdrawal saga of Chance is shown
+        compensating.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestMode'
+      responses:
+        '200':
+          description: The switches after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TestMode'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+
+  /v1/events/{id}:
+    get:
+      tags: [Events]
+      operationId: getEvent
+      summary: Read an event and the state of its delivery
+      description: |
+        For troubleshooting: the event exactly as it is sent, with how its delivery to the webhook URL is going. An
+        event is forgotten when its session or payout is.
+      parameters:
+        - $ref: '#/components/parameters/ObjectId'
+      responses:
+        '200':
+          description: The event
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/EventDetails'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
+
+  /checkout/{id}:
+    get:
+      tags: [Payment page]
+      operationId: showCheckoutPage
+      summary: The payment page of a session
+      description: |
+        A small HTML page with the amount, the metadata and two buttons, Pay and Decline, each a form that posts to
+        `{id}/pay` or `{id}/decline`. Every value on it is escaped, and the page loads nothing from anywhere
+        (`Content-Security-Policy: default-src 'none'`). For a session that is no longer open the page says so and the
+        status is `409`.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ObjectId'
+      responses:
+        '200':
+          description: The page of an open session
+          content:
+            text/html:
+              schema:
+                type: string
+        '409':
+          description: The session is completed, declined or expired; the page tells which
+          content:
+            text/html:
+              schema:
+                type: string
+        '404':
+          description: There is no such session (a restart may have forgotten it)
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
+  /checkout/{id}/pay:
+    post:
+      tags: [Payment page]
+      operationId: payCheckout
+      summary: The buyer pays
+      description: |
+        Completes an open session, queues `checkout.session.completed` and sends the buyer on to the session's
+        `successUrl`. For a session that is no longer open it answers a page with `409`.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ObjectId'
+      responses:
+        '303':
+          description: Paid; the browser continues to the success URL
+          headers:
+            Location:
+              description: The session's `successUrl`
+              schema:
+                type: string
+        '409':
+          description: The session is completed, declined or expired; the page tells which
+          content:
+            text/html:
+              schema:
+                type: string
+        '404':
+          description: There is no such session
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
+  /checkout/{id}/decline:
+    post:
+      tags: [Payment page]
+      operationId: declineCheckout
+      summary: The buyer declines
+      description: |
+        Declines an open session, queues `checkout.session.declined` and sends the buyer on to the session's
+        `cancelUrl`. For a session that is no longer open it answers a page with `409`.
+      security: []
+      parameters:
+        - $ref: '#/components/parameters/ObjectId'
+      responses:
+        '303':
+          description: Declined; the browser continues to the cancel URL
+          headers:
+            Location:
+              description: The session's `cancelUrl`
+              schema:
+                type: string
+        '409':
+          description: The session is completed, declined or expired; the page tells which
+          content:
+            text/html:
+              schema:
+                type: string
+        '404':
+          description: There is no such session
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '414':
+          $ref: '#/components/responses/UriTooLong'
+
+  /health/startup:
+    get:
+      tags: [Health]
+      operationId: healthStartup
+      summary: Startup probe
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Up'
+        '5XX':
+          $ref: '#/components/responses/ProbeFailed'
+  /health/ready:
+    get:
+      tags: [Health]
+      operationId: healthReady
+      summary: Readiness probe
+      description: '`503` once the process is shutting down, so that no new traffic arrives before the server closes.'
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Up'
+        '503':
+          $ref: '#/components/responses/ProbeFailed'
+  /health/live:
+    get:
+      tags: [Health]
+      operationId: healthLive
+      summary: Liveness probe
+      security: []
+      responses:
+        '200':
+          $ref: '#/components/responses/Up'
+        '5XX':
+          $ref: '#/components/responses/ProbeFailed'
+
+webhooks:
+  providerEvent:
+    post:
+      operationId: receiveProviderEvent
+      summary: An event, posted to WEBHOOK_URL
+      description: |
+        Posted for every change of a session or payout that the merchant did not make itself: the buyer paid or
+        declined, the session expired, the payout was paid or failed. The body is the thin event below, sent byte
+        for byte as it was signed (`Provider-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`).
+        A status other than 2xx, a network error or no answer within 5 seconds counts as a failure, which is
+        retried with exponential backoff (1 s, doubling each time) up to 8 attempts in all; after that the event
+        is given up. The events of one object go out one at a time, in the order they were made. Delivery is at
+        least once, so deduplicate by the event `id`. Redirects are not followed.
+      security: []
+      parameters:
+        - name: Provider-Signature
+          in: header
+          required: true
+          description: '`t=<unix seconds>,v1=<hex>`, with the time of the attempt: every retry carries a fresh one'
+          schema:
+            type: string
+            pattern: '^t=\d+,v1=[0-9a-f]{64}$'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WebhookEvent'
+      responses:
+        '2XX':
+          description: Received; the event is not sent again
+
+components:
+  securitySchemes:
+    apiKey:
+      type: http
+      scheme: bearer
+      description: |
+        The provider's API key (the setting `PROVIDER_API_KEY`) as `Authorization: Bearer <key>`. One merchant,
+        one key. A wrong key takes as long to refuse as any other wrong key.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        The caller's choice, e.g. a UUID or the id of its deposit or withdrawal. The same key with the same body
+        always answers with the same object.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9_.:-]{1,255}$'
+    ObjectId:
+      name: id
+      in: path
+      required: true
+      description: The object's id
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 64
+
+  responses:
+    BadRequest:
+      description: The request is invalid; `errors` names each field at fault
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Unauthorized:
+      description: The API key is missing or wrong
+      headers:
+        WWW-Authenticate:
+          description: Bearer challenge
+          schema:
+            type: string
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    NotFound:
+      description: There is no such object (also after a restart, which forgets everything)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    PayloadTooLarge:
+      description: The body is over 16 KiB; it is refused unread
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UnsupportedMediaType:
+      description: The body is not JSON (its `Content-Type` is not `application/json`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    UriTooLong:
+      description: A path segment is over 100 characters long. An id of 65 to 100 characters is a `400`.
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    IdempotencyConflict:
+      description: The Idempotency-Key was used before with a different body (code `idempotency_key_reused`)
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    AtCapacity:
+      description: |
+        The provider holds all the sessions (or payouts) it may, and every one of them is still open (or pending), so
+        it has none to drop (code `capacity_exceeded`). Repeat the request after `Retry-After`.
+      headers:
+        Retry-After:
+          description: Seconds to wait before the request is repeated
+          schema:
+            type: integer
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+    Up:
+      description: Up
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Health'
+    ProbeFailed:
+      description: Not up
+      content:
+        application/problem+json:
+          schema:
+            $ref: '#/components/schemas/Problem'
+
+  schemas:
+    Problem:
+      type: object
+      description: RFC 9457 problem details
+      required: [type, title, status]
+      properties:
+        type:
+          type: string
+          description: URI reference of the problem type
+          examples: ['urn:chance:payment-provider:problem:idempotency-key-reused']
+        title:
+          type: string
+        status:
+          type: integer
+        detail:
+          type: string
+        instance:
+          type: string
+          description: The request path
+        code:
+          type: string
+          description: Machine-readable problem code
+          examples: [idempotency_key_reused]
+        errors:
+          type: array
+          description: The invalid fields of a 400 answer
+          items:
+            type: object
+            required: [field, message]
+            properties:
+              field:
+                type: string
+              message:
+                type: string
+    Health:
+      type: object
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [up]
+    Metadata:
+      type: object
+      description: Up to 10 text entries; keys and values at most 200 characters each. Kept as given and shown on the payment page.
+      maxProperties: 10
+      propertyNames:
+        minLength: 1
+        maxLength: 200
+      additionalProperties:
+        type: string
+        maxLength: 200
+      examples:
+        - { depositId: 0190a5b2-4c00-7000-8000-000000000011, tenantId: 0190a5b2-4c00-7000-8000-0000000000c1 }
+    Amount:
+      type: integer
+      description: Cents, from 1 to 1 000 000
+      minimum: 1
+      maximum: 1000000
+    Currency:
+      type: string
+      enum: [EUR]
+    CreateCheckoutSessionRequest:
+      type: object
+      additionalProperties: false
+      required: [amount, currency, successUrl, cancelUrl]
+      properties:
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        successUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Where the buyer lands after paying; an http or https URL of printable ASCII without a user name
+        cancelUrl:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: Where the buyer lands after declining; the rules of successUrl
+    CheckoutSession:
+      type: object
+      required: [id, object, url, status, amount, currency, metadata, successUrl, cancelUrl, createdAt, expiresAt]
+      properties:
+        id:
+          type: string
+          description: '"cs_" followed by 24 random base64url characters'
+          pattern: '^cs_[A-Za-z0-9_-]{24}$'
+        object:
+          type: string
+          enum: [checkout_session]
+        url:
+          type: string
+          description: The payment page, PUBLIC_BASE_URL + /checkout/{id}
+        status:
+          type: string
+          description: '`open` until the buyer pays or declines or the time runs out; the other three are final'
+          enum: [open, completed, declined, expired]
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        successUrl:
+          type: string
+        cancelUrl:
+          type: string
+        createdAt:
+          type: string
+          format: date-time
+        expiresAt:
+          type: string
+          format: date-time
+    CreatePayoutRequest:
+      type: object
+      additionalProperties: false
+      required: [amount, currency, destination]
+      properties:
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        destination:
+          type: string
+          minLength: 1
+          maxLength: 200
+          description: The receiving account, as an id the merchant chooses; no control characters
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+    Payout:
+      type: object
+      required: [id, object, status, amount, currency, destination, metadata, failureReason, createdAt, settledAt]
+      properties:
+        id:
+          type: string
+          description: '"po_" followed by 24 random base64url characters'
+          pattern: '^po_[A-Za-z0-9_-]{24}$'
+        object:
+          type: string
+          enum: [payout]
+        status:
+          type: string
+          description: '`pending` until the delay has passed; `paid` and `failed` are final'
+          enum: [pending, paid, failed]
+        amount:
+          $ref: '#/components/schemas/Amount'
+        currency:
+          $ref: '#/components/schemas/Currency'
+        destination:
+          type: string
+        metadata:
+          $ref: '#/components/schemas/Metadata'
+        failureReason:
+          type: [string, 'null']
+          description: '`declined` when the test mode declined it, null otherwise'
+          enum: [declined, null]
+        createdAt:
+          type: string
+          format: date-time
+        settledAt:
+          type: [string, 'null']
+          format: date-time
+          description: When it became paid or failed
+    TestMode:
+      type: object
+      additionalProperties: false
+      required: [declinePayouts]
+      properties:
+        declinePayouts:
+          type: boolean
+          description: While true, payouts that settle fail with the reason `declined`
+    WebhookEvent:
+      type: object
+      description: |
+        A webhook's body. It is thin on purpose: it names the object, which the receiver then reads through the API.
+        Fields may be added later; a receiver ignores those it does not know.
+      required: [id, type, created, data]
+      properties:
+        id:
+          type: string
+          description: '"evt_" followed by 24 random base64url characters; every attempt to deliver the event sends the same id'
+          pattern: '^evt_[A-Za-z0-9_-]{24}$'
+        type:
+          type: string
+          enum:
+            - checkout.session.completed
+            - checkout.session.declined
+            - checkout.session.expired
+            - payout.paid
+            - payout.failed
+        created:
+          type: string
+          format: date-time
+        data:
+          type: object
+          required: [object, id]
+          properties:
+            object:
+              type: string
+              enum: [checkout_session, payout]
+            id:
+              type: string
+              description: The session's or the payout's id
+    EventDetails:
+      description: An event and the state of its delivery
+      allOf:
+        - $ref: '#/components/schemas/WebhookEvent'
+        - type: object
+          required: [delivery]
+          properties:
+            delivery:
+              type: object
+              required: [status, attempts, lastStatus, lastError, lastAttemptAt, nextAttemptAt]
+              properties:
+                status:
+                  type: string
+                  description: '`pending` while attempts are made or a retry waits, `delivered` after a 2xx answer, `failed` after the last attempt'
+                  enum: [pending, delivered, failed]
+                attempts:
+                  type: integer
+                lastStatus:
+                  type: [integer, 'null']
+                  description: The HTTP status the last attempt got; null before the first one and when it got no answer
+                lastError:
+                  type: [string, 'null']
+                  description: What went wrong when the last attempt got no answer, as a short name such as `TimeoutError`
+                lastAttemptAt:
+                  type: [string, 'null']
+                  format: date-time
+                nextAttemptAt:
+                  type: [string, 'null']
+                  format: date-time
