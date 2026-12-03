@@ -12,6 +12,14 @@ tenants, users or credits.
 | Learns the result | A signed, thin webhook (`checkout.session.completed`, `.declined`, `.expired`, `payout.paid`, `payout.failed`), then it reads the object through the API |
 | Shows the saga compensating | `PUT /v1/test-mode {"declinePayouts": true}` makes payouts fail on purpose |
 
+## Contract
+
+[`contracts/openapi.yaml`](contracts/openapi.yaml) (OpenAPI 3.1) describes every route, the webhook and the error
+format; [`contracts/README.md`](contracts/README.md) is the guide for the payments service: idempotency, the session
+and payout states, the webhook signature with a worked test vector, and delivery and retries. The API is shaped like a
+well-known provider's (checkout sessions, payouts, idempotency keys), so swapping in a real one changes the adapter in
+payments, not its flows.
+
 ## Configuration
 
 Settings come from environment variables; the service refuses to start with a clear message when a required one is
@@ -53,15 +61,14 @@ npm test                         # every test; npm test -- --coverage for the co
 
 | Folder | Holds | May import |
 |---|---|---|
-| `src/domain` | Sessions, payouts, events, the signature function, input rules; no I/O | nothing outside the domain (the Node.js standard library for `crypto`) |
-| `src/usecases` | One class per use case, the ports (interfaces) | the domain |
-| `src/adapters` | The ids and clock | use cases and domain |
-| `src/web` | Fastify routes, API key check, the payment page, problem details | use cases and domain |
+| `src/usecases` | The ports (interfaces) the web layer depends on | the domain |
+| `src/web` | The Fastify application, the health routes, problem details | use cases and domain |
 | `src/config.ts`, `src/main.ts` | Validated configuration; the composition root | everything |
 | `src/shutdown.ts` | The shutdown sequence; its steps are passed in, so it is tested with fake timers | the logger port |
 | `helm` | Chart with dev and prod values, a NetworkPolicy (off by default) and a `helm test` smoke test | |
 
-The lint fails when an inner layer imports an outer one.
+The lint fails when an inner layer imports an outer one; its rules already cover `src/domain` (no I/O, only the
+Node.js standard library) and `src/adapters`, which arrive with the checkout sessions.
 
 ## Delivery
 
