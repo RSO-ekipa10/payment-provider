@@ -11,6 +11,44 @@ export const readContract = (file: string): string => readFileSync(new URL(`../.
 
 export const openapi = parse(readContract("openapi.yaml")) as Document;
 
+const HTTP_METHODS = new Set(["get", "put", "post", "delete", "patch", "head", "options"]);
+
+export interface Operation {
+  /** As in the contract, e.g. "/v1/payouts/{id}". */
+  path: string;
+  /** Upper case. */
+  method: string;
+  spec: Document;
+}
+
+/** Every operation of the contract's paths. */
+export const operations = (): Operation[] =>
+  Object.entries(openapi["paths"] as Record<string, Document>).flatMap(([path, item]) =>
+    Object.entries(item)
+      .filter(([method]) => HTTP_METHODS.has(method))
+      .map(([method, spec]) => ({ path, method: method.toUpperCase(), spec: spec as Document })),
+  );
+
+/** Follows a local "$ref" ("#/components/...") one level; anything else comes back as it is. */
+export function resolved(node: Document): Document {
+  const ref = node["$ref"];
+  if (typeof ref !== "string") return node;
+  return ref
+    .replace(/^#\//, "")
+    .split("/")
+    .reduce<Document>((at, key) => at?.[key], openapi);
+}
+
+/** Every local "$ref" of the contract that points at nothing. */
+export const danglingRefs = (): string[] =>
+  [...JSON.stringify(openapi).matchAll(/"\$ref":"(#\/[^"]+)"/g)].map((match) => match[1] ?? "").filter((ref) => resolved({ $ref: ref }) === undefined);
+
+/** The documented answer of an operation for a status: the exact code, else its class ("5XX"). */
+export function documentedStatus(path: string, method: string, status: number): string | undefined {
+  const responses: Document = openapi["paths"][path]?.[method.toLowerCase()]?.responses ?? {};
+  return [String(status), `${String(status).charAt(0)}XX`].find((key) => key in responses);
+}
+
 // The schemas of OpenAPI 3.1 are JSON Schema 2020-12.
 const ajv = new Ajv2020({ strict: false, allErrors: true });
 addFormats.default(ajv);
@@ -25,7 +63,7 @@ function errorsAgainst(schema: Document, value: unknown): string[] {
 export function responseErrors(path: string, method: string, status: number | string, body: unknown): string[] {
   const declared = openapi["paths"][path]?.[method.toLowerCase()]?.responses?.[String(status)];
   if (!declared) return [`${method} ${path} has no ${status} answer in the contract`];
-  const response = declared.$ref ? openapi["components"].responses[String(declared.$ref).split("/").at(-1) ?? ""] : declared;
+  const response = resolved(declared);
   const content = response.content?.["application/json"] ?? response.content?.["application/problem+json"];
   if (!content) return [`${method} ${path} ${status} has no JSON body in the contract`];
   return errorsAgainst(content.schema, body);

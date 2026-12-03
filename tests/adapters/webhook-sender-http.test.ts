@@ -1,57 +1,14 @@
-import { createServer } from "node:http";
-import type { Server, ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it } from "vitest";
 import { fetchPost } from "../../src/adapters/webhooks/fetch-post.js";
 import { WebhookSender } from "../../src/adapters/webhooks/webhook-sender.js";
 import { eventBody, newEvent } from "../../src/domain/event.js";
 import type { Delivery } from "../../src/domain/event.js";
-import { SIGNATURE_HEADER, verifySignature } from "../../src/domain/signature.js";
 import { RecordingLogger, WEBHOOK_SECRET } from "../support/harness.js";
+import { closeReceivers, startReceiver } from "../support/live.js";
 
-// The real path: fetch against a server on a free localhost port, which checks what a receiver would check.
+// The real path: fetch against a receiver on a free localhost port, which checks what payments would check.
 
-interface Received {
-  method: string | undefined;
-  path: string | undefined;
-  contentType: string | undefined;
-  rawBody: string;
-  verified: boolean;
-}
-
-const servers: Server[] = [];
-
-afterEach(async () => {
-  for (const server of servers.splice(0)) {
-    server.closeAllConnections();
-    await new Promise((resolve) => server.close(resolve));
-  }
-});
-
-/** A receiver that answers each request with `answer`; returns what it got and its URL. */
-async function receiver(answer: (response: ServerResponse, index: number) => void) {
-  const received: Received[] = [];
-  const server = createServer((request, response) => {
-    const chunks: Buffer[] = [];
-    request.on("data", (chunk: Buffer) => chunks.push(chunk));
-    request.on("end", () => {
-      const rawBody = Buffer.concat(chunks).toString("utf8");
-      const header = request.headers[SIGNATURE_HEADER.toLowerCase()];
-      received.push({
-        method: request.method,
-        path: request.url,
-        contentType: request.headers["content-type"],
-        rawBody,
-        verified: verifySignature({ secret: WEBHOOK_SECRET, header: typeof header === "string" ? header : undefined, rawBody, nowSeconds: Date.now() / 1000 }),
-      });
-      answer(response, received.length - 1);
-    });
-  });
-  servers.push(server);
-  await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
-  const { port } = server.address() as AddressInfo;
-  return { received, url: `http://127.0.0.1:${port}/v1/webhooks/payment-provider`, port };
-}
+afterEach(closeReceivers);
 
 /** A sender over real fetch, with short waits; `done` resolves once its line of deliveries is empty. */
 function senderFor(url: string, options: { maxAttempts?: number; timeoutMs?: number } = {}) {
@@ -78,7 +35,7 @@ const event = (objectId = "cs_http", type: "checkout.session.completed" | "check
 
 describe("WebhookSender over HTTP", () => {
   it("POSTs the raw body as JSON with a signature the receiver can check", async () => {
-    const { received, url } = await receiver((response) => response.writeHead(204).end());
+    const { received, url } = await startReceiver();
     const { webhooks, reports, done } = senderFor(url);
     const sent = event();
 
@@ -86,13 +43,20 @@ describe("WebhookSender over HTTP", () => {
     await done();
 
     expect(received).toEqual([
-      { method: "POST", path: "/v1/webhooks/payment-provider", contentType: "application/json", rawBody: eventBody(sent), verified: true },
+      {
+        method: "POST",
+        path: "/v1/webhooks/payment-provider",
+        contentType: "application/json",
+        rawBody: eventBody(sent),
+        signature: expect.stringMatching(/^t=\d+,v1=[0-9a-f]{64}$/),
+        verified: true,
+      },
     ]);
     expect(reports.at(-1)?.[1]).toMatchObject({ status: "delivered", lastStatus: 204 });
   });
 
   it("repeats the request with the same body until the receiver answers 2xx", async () => {
-    const { received, url } = await receiver((response, index) => response.writeHead(index < 2 ? 500 : 200).end("ok"));
+    const { received, url } = await startReceiver({ answer: (response, index) => response.writeHead(index < 2 ? 500 : 200).end("ok") });
     const { webhooks, done } = senderFor(url);
 
     webhooks.enqueue(event());
@@ -104,8 +68,8 @@ describe("WebhookSender over HTTP", () => {
   });
 
   it("does not follow a redirect: the signed body goes only where the operator pointed it", async () => {
-    const elsewhere = await receiver((response) => response.writeHead(204).end());
-    const { received, url } = await receiver((response) => response.writeHead(307, { location: elsewhere.url }).end());
+    const elsewhere = await startReceiver();
+    const { received, url } = await startReceiver({ answer: (response) => response.writeHead(307, { location: elsewhere.url }).end() });
     const { webhooks, reports, done } = senderFor(url, { maxAttempts: 2 });
 
     webhooks.enqueue(event());
@@ -117,7 +81,7 @@ describe("WebhookSender over HTTP", () => {
   });
 
   it("ends an attempt at the timeout and reports a TimeoutError", async () => {
-    const { url } = await receiver(() => undefined);
+    const { url } = await startReceiver({ answer: () => undefined });
     const { webhooks, reports, done } = senderFor(url, { maxAttempts: 1, timeoutMs: 50 });
 
     webhooks.enqueue(event());
@@ -127,8 +91,8 @@ describe("WebhookSender over HTTP", () => {
   });
 
   it("reports a refused connection by its code", async () => {
-    const { port } = await receiver(() => undefined);
-    await new Promise((resolve) => servers.pop()?.close(resolve));
+    const { port, close } = await startReceiver();
+    await close();
     const { webhooks, reports, done } = senderFor(`http://127.0.0.1:${port}/hook`, { maxAttempts: 1 });
 
     webhooks.enqueue(event());
@@ -138,7 +102,7 @@ describe("WebhookSender over HTTP", () => {
   });
 
   it("delivers the events of one object in the order they were made, also when the first needs a retry", async () => {
-    const { received, url } = await receiver((response, index) => response.writeHead(index === 0 ? 503 : 204).end());
+    const { events, url } = await startReceiver({ answer: (response, index) => response.writeHead(index === 0 ? 503 : 204).end() });
     const { webhooks, done } = senderFor(url);
     const first = event("cs_order");
     const second = event("cs_order", "checkout.session.expired");
@@ -147,6 +111,6 @@ describe("WebhookSender over HTTP", () => {
     webhooks.enqueue(second);
     await done();
 
-    expect(received.map((request) => JSON.parse(request.rawBody).id)).toEqual([first.id, first.id, second.id]);
+    expect(events().map((sent) => sent.id)).toEqual([first.id, first.id, second.id]);
   });
 });
