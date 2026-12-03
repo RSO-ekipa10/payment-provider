@@ -1,8 +1,8 @@
 import { fingerprint } from "../domain/idempotency.js";
 import { validateIdempotencyKey } from "../domain/input.js";
-import { newSession } from "../domain/session.js";
+import { complete, decline, newSession } from "../domain/session.js";
 import type { CheckoutSession, NewSessionInput } from "../domain/session.js";
-import { Conflict, NotFound, Unavailable, guardDomain } from "./errors.js";
+import { Conflict, NotFound, SessionNotOpen, Unavailable, guardDomain } from "./errors.js";
 import type { UseCaseDeps } from "./ports.js";
 import { expireIfDue, sessionRef } from "./support.js";
 
@@ -51,5 +51,29 @@ export class GetCheckoutSession {
     const session = await this.deps.store.getSession(id);
     if (session === null) throw sessionNotFound();
     return expireIfDue(this.deps, session);
+  }
+}
+
+export type CheckoutOutcome = "completed" | "declined";
+
+/** The buyer's two buttons. Only an open session changes; any other answers SessionNotOpen with its final state. */
+export class CompleteCheckout {
+  constructor(private readonly deps: UseCaseDeps) {}
+
+  async execute(request: { id: string; outcome: CheckoutOutcome }): Promise<CheckoutSession> {
+    const { store, logger } = this.deps;
+    const found = await store.getSession(request.id);
+    if (found === null) throw sessionNotFound();
+    // A session past its time is expired first, so it is never paid late.
+    const session = await expireIfDue(this.deps, found);
+    if (session.status !== "open") throw new SessionNotOpen(session);
+
+    const ended = request.outcome === "completed" ? complete(session) : decline(session);
+    if (!(await store.saveSession(ended, "open"))) {
+      // Two clicks at once: the other one won, and its result is what the buyer sees.
+      throw new SessionNotOpen((await store.getSession(request.id)) ?? session);
+    }
+    logger.info({ session: sessionRef(ended.id), outcome: request.outcome }, "A checkout session ended");
+    return ended;
   }
 }

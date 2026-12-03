@@ -26,6 +26,11 @@ payments, not its flows. In short:
   session; with another body it is `409`.
 - Amounts are whole cents (1 to 1 000 000) in `EUR`. Input is strict: no type is converted and an unknown field is a
   `400`. Errors are RFC 9457 `application/problem+json`.
+- The payment page `/checkout/{id}` is public, as a real provider's is: whoever holds the link (an id of 144 random
+  bits) can pay or decline that one session. Pay and Decline end an open session once and redirect with `303` to the
+  shop's success or cancel URL; a session that already ended shows a `409` page saying how. Every value on the page is
+  escaped, it loads nothing from anywhere (`Content-Security-Policy: default-src 'none'`), and no log line holds a
+  session's whole id.
 
 ## Configuration
 
@@ -101,7 +106,7 @@ npm test                         # every test; npm test -- --coverage for the co
 | `src/domain` | Sessions, the input rules and the idempotency fingerprint; no I/O | nothing outside the domain (the Node.js standard library for `crypto`) |
 | `src/usecases` | One class per use case, the ports (interfaces) | the domain |
 | `src/adapters` | The bounded in-memory store, the ids and the clock | use cases and domain |
-| `src/web` | Fastify routes, the API key check, problem details | use cases and domain |
+| `src/web` | Fastify routes, the API key check, the payment page, problem details | use cases and domain |
 | `src/config.ts`, `src/main.ts` | Validated configuration; the composition root | everything |
 | `src/shutdown.ts` | The shutdown sequence; its steps are passed in, so it is tested with fake timers | the logger port |
 | `helm` | Chart with dev and prod values, a NetworkPolicy (off by default) and a `helm test` smoke test | |
@@ -113,7 +118,9 @@ The lint fails when an inner layer imports an outer one.
 Pull requests run lint, type check, tests with coverage and chart checks; a push to `main` also builds the image once
 and pushes it to Docker Hub. The steps live in the organization's shared workflow; see
 [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The Helm deploy to the prod namespace, with its smoke
-test and automatic rollback, is switched off for now (`deploy: false`).
+test and automatic rollback, is switched off for now (`deploy: false`). The gateway routes only the prefix `/checkout`
+to this service; the API is for the payments pods alone (the NetworkPolicy, once switched on, admits the gateway and
+those pods), and every API call needs the key.
 
 `PUBLIC_BASE_URL` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>` from the
 organization variable `PUBLIC_HOST`. A deploy without it stops at start with "PUBLIC_BASE_URL is required", so the Pod

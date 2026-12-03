@@ -3,7 +3,7 @@ import type { FastifyInstance, InjectOptions } from "fastify";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import type { CheckoutSession, NewSessionInput } from "../../src/domain/session.js";
 import { createLogger } from "../../src/logger.js";
-import { CreateCheckoutSession, GetCheckoutSession } from "../../src/usecases/checkout-sessions.js";
+import { CompleteCheckout, CreateCheckoutSession, GetCheckoutSession } from "../../src/usecases/checkout-sessions.js";
 import type { Clock, IdGenerator, Logger, UseCaseDeps } from "../../src/usecases/ports.js";
 import { buildApp } from "../../src/web/app.js";
 
@@ -67,6 +67,7 @@ export function createCore(options: CoreOptions = {}) {
   const useCases = {
     createCheckoutSession: new CreateCheckoutSession(deps, options.ttlMinutes ?? 30),
     getCheckoutSession: new GetCheckoutSession(deps),
+    completeCheckout: new CompleteCheckout(deps),
   };
   return { store, clock, ids, logger, deps, useCases };
 }
