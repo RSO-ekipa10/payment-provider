@@ -96,8 +96,8 @@ describe("GET /checkout/{id}", () => {
 });
 
 describe("POST /checkout/{id}/pay and /decline", () => {
-  it("pay: completes the session and sends the browser on to the success URL with 303", async () => {
-    const { press, id, getCheckoutSession } = await withSessionAndUseCases();
+  it("pay: completes the session, queues its event and sends the browser on to the success URL with 303", async () => {
+    const { press, id, getCheckoutSession, webhooks } = await withSessionAndUseCases();
 
     const response = await press("pay");
 
@@ -105,16 +105,18 @@ describe("POST /checkout/{id}/pay and /decline", () => {
     expect(response.headers.location).toBe(SUCCESS_URL);
     expect(response.headers["cache-control"]).toBe("no-store");
     await expect(getCheckoutSession(id)).resolves.toMatchObject({ status: "completed" });
+    expect(webhooks.events).toEqual([expect.objectContaining({ type: "checkout.session.completed", data: { object: "checkout_session", id } })]);
   });
 
-  it("decline: declines the session and sends the browser on to the cancel URL with 303", async () => {
-    const { press, id, getCheckoutSession } = await withSessionAndUseCases();
+  it("decline: declines the session, queues its event and sends the browser on to the cancel URL with 303", async () => {
+    const { press, id, getCheckoutSession, webhooks } = await withSessionAndUseCases();
 
     const response = await press("decline");
 
     expect(response.statusCode).toBe(303);
     expect(response.headers.location).toBe(CANCEL_URL);
     await expect(getCheckoutSession(id)).resolves.toMatchObject({ status: "declined" });
+    expect(webhooks.types()).toEqual(["checkout.session.declined"]);
   });
 
   it("takes the form as a browser sends it, urlencoded with or without fields, and ignores what is in it", async () => {
@@ -127,7 +129,7 @@ describe("POST /checkout/{id}/pay and /decline", () => {
   });
 
   it("changes a session once: a second click and the other button get a 409 page saying what it is", async () => {
-    const { press, open } = await withSession();
+    const { press, open, webhooks } = await withSession();
     await press("pay");
 
     for (const button of ["pay", "decline"] as const) {
@@ -138,6 +140,7 @@ describe("POST /checkout/{id}/pay and /decline", () => {
       expect(again.body).toContain(`<a href="${SUCCESS_URL}">Continue to the shop</a>`);
     }
     expect((await open()).statusCode).toBe(409);
+    expect(webhooks.types()).toEqual(["checkout.session.completed"]);
   });
 
   it("lets only one of two clicks at the same moment win", async () => {
@@ -159,14 +162,15 @@ describe("POST /checkout/{id}/pay and /decline", () => {
     expect(body).toContain(`<a href="${CANCEL_URL}">Back to the shop</a>`);
   });
 
-  it("shows a session past its time as expired, on the page and on both buttons, and does not pay it late", async () => {
-    const { press, open, clock } = await withSession();
+  it("shows a session past its time as expired, on the page and on both buttons, with one event, and does not pay it late", async () => {
+    const { press, open, clock, webhooks } = await withSession();
     clock.advanceMinutes(30);
 
     for (const answer of [await open(), await press("pay"), await press("decline")]) {
       expect(answer.statusCode).toBe(409);
       expect(answer.body).toContain("This payment has expired.");
     }
+    expect(webhooks.types()).toEqual(["checkout.session.expired"]);
   });
 
   it("still lets the buyer pay in the last minute", async () => {

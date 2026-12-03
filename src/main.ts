@@ -4,7 +4,7 @@ import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { CompleteCheckout, CreateCheckoutSession, GetCheckoutSession } from "./usecases/checkout-sessions.js";
-import type { UseCaseDeps } from "./usecases/ports.js";
+import type { UseCaseDeps, WebhookQueue } from "./usecases/ports.js";
 import { buildApp } from "./web/app.js";
 
 // Composition root: configuration -> adapters -> use cases -> web application. Nothing else wires things together.
@@ -26,7 +26,9 @@ async function main(): Promise<void> {
   logger.info({ cap: config.storeCap }, "Everything is kept in memory: a restart forgets every session");
 
   const store = new MemoryStore(config.storeCap);
-  const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, logger };
+  // Nothing sends the events yet: they are kept and logged.
+  const webhooks: WebhookQueue = { enqueue: (event) => logger.info({ eventId: event.id, type: event.type }, "Recorded an event") };
+  const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, webhooks, logger };
   const useCases = {
     createCheckoutSession: new CreateCheckoutSession(deps, config.checkoutTtlMinutes),
     getCheckoutSession: new GetCheckoutSession(deps),

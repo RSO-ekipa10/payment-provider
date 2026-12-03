@@ -4,7 +4,7 @@ import { complete, decline, newSession } from "../domain/session.js";
 import type { CheckoutSession, NewSessionInput } from "../domain/session.js";
 import { Conflict, NotFound, SessionNotOpen, Unavailable, guardDomain } from "./errors.js";
 import type { UseCaseDeps } from "./ports.js";
-import { expireIfDue, sessionRef } from "./support.js";
+import { expireIfDue, recordEvent, sessionRef } from "./support.js";
 
 export interface CreatedSession {
   session: CheckoutSession;
@@ -73,7 +73,21 @@ export class CompleteCheckout {
       // Two clicks at once: the other one won, and its result is what the buyer sees.
       throw new SessionNotOpen((await store.getSession(request.id)) ?? session);
     }
+    await recordEvent(this.deps, request.outcome === "completed" ? "checkout.session.completed" : "checkout.session.declined", ended.id);
     logger.info({ session: sessionRef(ended.id), outcome: request.outcome }, "A checkout session ended");
     return ended;
+  }
+}
+
+/** The sweep: every open session past its time becomes "expired", with its event. Returns how many it expired. */
+export class ExpireSessions {
+  constructor(private readonly deps: UseCaseDeps) {}
+
+  async execute(): Promise<number> {
+    let expired = 0;
+    for (const session of await this.deps.store.dueSessions(this.deps.clock.now())) {
+      if ((await expireIfDue(this.deps, session)).status === "expired") expired += 1;
+    }
+    return expired;
   }
 }

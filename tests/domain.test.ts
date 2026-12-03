@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { DomainError } from "../src/domain/errors.js";
+import { EVENT_TYPES, eventBody, initialDelivery, newEvent, objectOf } from "../src/domain/event.js";
 import { fingerprint } from "../src/domain/idempotency.js";
 import {
   validateAmount,
@@ -10,6 +11,8 @@ import {
   validateReturnUrl,
 } from "../src/domain/input.js";
 import { complete, decline, expire, isDue, newSession } from "../src/domain/session.js";
+import { sign, signatureHeader, verifySignature } from "../src/domain/signature.js";
+import { readContract, schemaErrors } from "./support/contracts.js";
 import { CANCEL_URL, SUCCESS_URL, sessionBody } from "./support/harness.js";
 
 /** The domain error a call throws, to look at its code and field. */
@@ -159,5 +162,80 @@ describe("idempotency fingerprint", () => {
       { ...base, extra: null },
     ];
     for (const other of changed) expect(fingerprint(other)).not.toBe(fingerprint(base));
+  });
+});
+
+describe("event", () => {
+  const now = new Date("2026-11-01T10:00:00.000Z");
+
+  it("is thin: its type, the kind and id of its object, and when", () => {
+    expect(newEvent("payout.failed", "po_1", { id: "evt_1", now })).toEqual({ id: "evt_1", type: "payout.failed", created: now, data: { object: "payout", id: "po_1" } });
+    expect(EVENT_TYPES.map(objectOf)).toEqual(["checkout_session", "checkout_session", "checkout_session", "payout", "payout"]);
+  });
+
+  it("is sent as JSON with a fixed key order and no spaces, which the contract accepts", () => {
+    const event = newEvent("checkout.session.completed", "cs_ZXhhbXBsZS1zZXNzaW9uLTAx", { id: "evt_ZXhhbXBsZS1ldmVudC0wMDAx", now });
+    const body = eventBody(event);
+    expect(body).toBe(
+      `{"id":"evt_ZXhhbXBsZS1ldmVudC0wMDAx","type":"checkout.session.completed","created":"2026-11-01T10:00:00.000Z","data":{"object":"checkout_session","id":"cs_ZXhhbXBsZS1zZXNzaW9uLTAx"}}`,
+    );
+    expect(schemaErrors("WebhookEvent", JSON.parse(body))).toEqual([]);
+  });
+
+  it("starts with a delivery nobody has tried yet", () => {
+    expect(initialDelivery()).toEqual({ status: "pending", attempts: 0, lastStatus: null, lastError: null, lastAttemptAt: null, nextAttemptAt: null });
+  });
+});
+
+describe("signature", () => {
+  // The worked example of contracts/README.md.
+  const secret = "webhook-signing-example-secret";
+  const t = 1767225600;
+  const body =
+    '{"id":"evt_ZXhhbXBsZS1ldmVudC0wMDAx","type":"checkout.session.completed","created":"2026-01-01T00:00:00.000Z","data":{"object":"checkout_session","id":"cs_ZXhhbXBsZS1zZXNzaW9uLTAx"}}';
+  const v1 = "5571621af9b88abb4290b6bce6594f86ca46f6ce5140f5d346e4107b68a1a2c7";
+  const header = `t=${t},v1=${v1}`;
+  const verify = (fields: Partial<Parameters<typeof verifySignature>[0]> = {}) =>
+    verifySignature({ secret, header, rawBody: body, nowSeconds: t, ...fields });
+
+  it("signs the worked example of the contract to its documented value", () => {
+    expect(sign(secret, t, body)).toBe(v1);
+    expect(signatureHeader(secret, t, body)).toBe(header);
+    expect(Buffer.byteLength(body)).toBe(182);
+  });
+
+  it("is the example that contracts/README.md shows, and the builder writes the example's event", () => {
+    const guide = readContract("README.md");
+    for (const value of [secret, `\`${t}\``, body, v1, header]) expect(guide).toContain(value);
+    const event = newEvent("checkout.session.completed", "cs_ZXhhbXBsZS1zZXNzaW9uLTAx", { id: "evt_ZXhhbXBsZS1ldmVudC0wMDAx", now: new Date(t * 1000) });
+    expect(eventBody(event)).toBe(body);
+  });
+
+  it("accepts a good signature within the tolerance on either side", () => {
+    expect(verify()).toBe(true);
+    expect(verify({ nowSeconds: t + 300 })).toBe(true);
+    expect(verify({ nowSeconds: t - 300 })).toBe(true);
+  });
+
+  it("refuses another body, another secret, another time and a capture too old or from the future", () => {
+    expect(verify({ rawBody: body.replace("completed", "declined") })).toBe(false);
+    expect(verify({ rawBody: `${body}\n` })).toBe(false);
+    expect(verify({ secret: "another-secret" })).toBe(false);
+    expect(verify({ header: `t=${t + 1},v1=${v1}` })).toBe(false);
+    expect(verify({ nowSeconds: t + 301 })).toBe(false);
+    expect(verify({ nowSeconds: t - 301 })).toBe(false);
+  });
+
+  it.each([undefined, "", "v1=" + v1, `t=${t}`, `t=soon,v1=${v1}`, `t=${t},v1=${v1.toUpperCase()}`, `t=${t},v1=${v1.slice(1)}`, `t=${t}v1=${v1}`])(
+    "refuses the header %j",
+    (malformed) => {
+      expect(verify({ header: malformed })).toBe(false);
+    },
+  );
+
+  it("accepts the event when one of several v1 values matches, as during a secret rotation", () => {
+    const old = sign("the-old-secret", t, body);
+    expect(verify({ header: `t=${t},v1=${old},v1=${v1}` })).toBe(true);
+    expect(verify({ header: `t=${t},v1=${old}` })).toBe(false);
   });
 });

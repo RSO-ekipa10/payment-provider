@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { createCore, openSession, sessionBody } from "../support/harness.js";
 
 describe("CreateCheckoutSession", () => {
-  it("opens a session that expires after the lifetime, and logs it without the whole id", async () => {
+  it("opens a session that expires after the lifetime, queues no event, and logs it without the whole id", async () => {
     const core = createCore({ ttlMinutes: 15 });
 
     const { session, replayed } = await core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: sessionBody() });
@@ -11,6 +11,7 @@ describe("CreateCheckoutSession", () => {
     expect(session).toMatchObject({ id: "cs_000000000000000000000001", status: "open", amount: 1250 });
     expect(session.expiresAt.getTime() - session.createdAt.getTime()).toBe(15 * 60_000);
     expect(core.logger.lines).toEqual([expect.objectContaining({ fields: { session: "cs_000", amount: 1250, currency: "EUR" } })]);
+    expect(core.webhooks.events).toEqual([]);
     expect(JSON.stringify(core.logger.lines)).not.toContain(session.id);
   });
 
@@ -22,7 +23,7 @@ describe("CreateCheckoutSession", () => {
     const again = await core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: reordered as ReturnType<typeof sessionBody> });
 
     expect(again).toEqual({ session: first, replayed: true });
-    expect(core.store.sizes()).toEqual({ sessions: 1, keys: 1 });
+    expect(core.store.sizes()).toEqual({ sessions: 1, keys: 1, events: 0 });
   });
 
   it("takes missing metadata for empty metadata", async () => {
@@ -109,6 +110,9 @@ describe("GetCheckoutSession", () => {
     expect(reads.map((read) => read.status)).toEqual(["expired", "expired", "expired"]);
     await expect(core.store.getSession(session.id)).resolves.toMatchObject({ status: "expired" });
     expect(core.logger.lines.filter((line) => line.message === "A checkout session expired")).toHaveLength(1);
+    // One event, kept and queued.
+    expect(core.webhooks.events).toEqual([expect.objectContaining({ type: "checkout.session.expired", data: { object: "checkout_session", id: session.id } })]);
+    await expect(core.useCases.getEvent.execute(core.webhooks.events[0]?.id ?? "")).resolves.toMatchObject({ delivery: { status: "pending" } });
   });
 
   it("shows an expired session on a repeated create too", async () => {
@@ -134,6 +138,8 @@ describe("CompleteCheckout", () => {
 
     await expect(core.store.getSession(session.id)).resolves.toMatchObject({ status });
     expect(core.logger.lines.at(-1)).toMatchObject({ fields: { session: "cs_000", outcome } });
+    expect(core.webhooks.types()).toEqual([`checkout.session.${status}`]);
+    await expect(core.store.getEvent(core.webhooks.events[0]?.id ?? "")).resolves.not.toBeNull();
   });
 
   it("changes a session once: any later button answers SessionNotOpen with the state it ended in", async () => {
@@ -148,6 +154,7 @@ describe("CompleteCheckout", () => {
         session: { status: "declined" },
       });
     }
+    expect(core.webhooks.types()).toEqual(["checkout.session.declined"]);
   });
 
   it("lets only one of two clicks at the same moment win, and shows the loser the winner's result", async () => {
@@ -163,6 +170,7 @@ describe("CompleteCheckout", () => {
     const lost = settled.find((result) => result.status === "rejected");
     expect(won).toBeDefined();
     expect(lost).toMatchObject({ reason: { code: "session_not_open", session: { status: won?.status === "fulfilled" ? won.value.status : "" } } });
+    expect(core.webhooks.events).toHaveLength(1);
   });
 
   it("does not pay a session past its time: it expires, and the buyer learns so", async () => {
@@ -175,6 +183,7 @@ describe("CompleteCheckout", () => {
       session: { status: "expired" },
     });
     await expect(core.store.getSession(session.id)).resolves.toMatchObject({ status: "expired" });
+    expect(core.webhooks.types()).toEqual(["checkout.session.expired"]);
   });
 
   it("answers not_found for a session nobody knows", async () => {
@@ -184,5 +193,37 @@ describe("CompleteCheckout", () => {
       kind: "not_found",
       code: "session_not_found",
     });
+  });
+});
+
+describe("ExpireSessions (the sweep)", () => {
+  it("expires every open session past its time, with one event each, and leaves the rest alone", async () => {
+    const core = createCore({ ttlMinutes: 30 });
+    const old = await openSession(core, "k1");
+    const paid = await openSession(core, "k2");
+    await core.useCases.completeCheckout.execute({ id: paid.id, outcome: "completed" });
+    core.clock.advanceMinutes(20);
+    const young = await openSession(core, "k3");
+    core.clock.advanceMinutes(10);
+
+    await expect(core.useCases.expireSessions.execute()).resolves.toBe(1);
+    await expect(core.useCases.expireSessions.execute()).resolves.toBe(0);
+
+    await expect(core.store.getSession(old.id)).resolves.toMatchObject({ status: "expired" });
+    await expect(core.store.getSession(paid.id)).resolves.toMatchObject({ status: "completed" });
+    await expect(core.store.getSession(young.id)).resolves.toMatchObject({ status: "open" });
+    expect(core.webhooks.types()).toEqual(["checkout.session.completed", "checkout.session.expired"]);
+  });
+});
+
+describe("GetEvent", () => {
+  it("returns a kept event with its delivery, and not_found for one nobody knows", async () => {
+    const core = createCore();
+    const session = await openSession(core);
+    await core.useCases.completeCheckout.execute({ id: session.id, outcome: "completed" });
+    const [event] = core.webhooks.events;
+
+    await expect(core.useCases.getEvent.execute(event?.id ?? "")).resolves.toEqual({ event, delivery: expect.objectContaining({ attempts: 0 }) });
+    await expect(core.useCases.getEvent.execute("evt_unknown")).rejects.toMatchObject({ kind: "not_found", code: "event_not_found" });
   });
 });
