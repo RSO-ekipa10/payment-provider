@@ -1,12 +1,13 @@
 import { MemoryStore } from "./adapters/memory/memory-store.js";
 import { randomIds, systemClock } from "./adapters/system.js";
-import { PeriodicJob } from "./adapters/timers.js";
+import { PeriodicJob, TimerScheduler } from "./adapters/timers.js";
 import { fetchPost } from "./adapters/webhooks/fetch-post.js";
 import { WebhookSender } from "./adapters/webhooks/webhook-sender.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { CompleteCheckout, CreateCheckoutSession, ExpireSessions, GetCheckoutSession } from "./usecases/checkout-sessions.js";
+import { CreatePayout, GetPayout, SettlePayout } from "./usecases/payouts.js";
 import type { UseCaseDeps } from "./usecases/ports.js";
 import { GetEvent, GetTestMode, SetTestMode } from "./usecases/test-mode.js";
 import { buildApp } from "./web/app.js";
@@ -32,7 +33,7 @@ async function main(): Promise<void> {
   if (config.usesLocalSecrets) {
     logger.warn({}, "PROVIDER_API_KEY or WEBHOOK_SECRET is not set: using the local development value (APP_ENV=local)");
   }
-  logger.info({ cap: config.storeCap }, "Everything is kept in memory: a restart forgets every session");
+  logger.info({ cap: config.storeCap }, "Everything is kept in memory: a restart forgets every session and payout");
 
   const store = new MemoryStore(config.storeCap);
   const webhooks = new WebhookSender({
@@ -45,10 +46,14 @@ async function main(): Promise<void> {
     report: (eventId, delivery) => void store.setDelivery(eventId, delivery),
   });
   const deps: UseCaseDeps = { store, clock: systemClock, ids: randomIds, webhooks, logger };
+  // Settles the payouts after their delay.
+  const scheduler = new TimerScheduler(logger);
   const useCases = {
     createCheckoutSession: new CreateCheckoutSession(deps, config.checkoutTtlMinutes),
     getCheckoutSession: new GetCheckoutSession(deps),
     completeCheckout: new CompleteCheckout(deps),
+    createPayout: new CreatePayout(deps, scheduler, config.payoutDelayMs, new SettlePayout(deps)),
+    getPayout: new GetPayout(deps),
     getEvent: new GetEvent(deps),
     getTestMode: new GetTestMode(deps),
     setTestMode: new SetTestMode(deps),
@@ -79,6 +84,7 @@ async function main(): Promise<void> {
         await app.close();
       },
       stopSweeper: () => sweeper.stop(),
+      stopPayouts: () => scheduler.stop(),
       stopWebhooks: () => webhooks.stop(),
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },

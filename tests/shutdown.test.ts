@@ -4,7 +4,7 @@ import { SHUTDOWN_TIMEOUT_MS, createShutdown, registerShutdownSignals } from "..
 import type { ShutdownSteps } from "../src/shutdown.js";
 import { RecordingLogger, createHarness } from "./support/harness.js";
 
-const ORDER = ["drain", "closeServer", "stopSweeper", "stopWebhooks"];
+const ORDER = ["drain", "closeServer", "stopSweeper", "stopPayouts", "stopWebhooks"];
 
 /** Steps that only note their name; `overrides` replace single steps. */
 function recordingSteps(order: string[], overrides: Partial<ShutdownSteps> = {}): ShutdownSteps {
@@ -18,6 +18,10 @@ function recordingSteps(order: string[], overrides: Partial<ShutdownSteps> = {})
     },
     stopSweeper: () => {
       order.push("stopSweeper");
+      return Promise.resolve();
+    },
+    stopPayouts: () => {
+      order.push("stopPayouts");
       return Promise.resolve();
     },
     stopWebhooks: () => {
@@ -110,7 +114,7 @@ describe("graceful shutdown", () => {
     expect(exit).not.toHaveBeenCalled();
     release();
     await done;
-    expect(order).toEqual(["drain", "closeServer", "closeServer finished", "stopSweeper", "stopWebhooks"]);
+    expect(order).toEqual(["drain", "closeServer", "closeServer finished", "stopSweeper", "stopPayouts", "stopWebhooks"]);
     expect(exit).toHaveBeenCalledWith(0);
   });
 

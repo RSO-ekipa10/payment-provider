@@ -32,6 +32,7 @@ describe("loadConfig", () => {
       publicBaseUrl: "https://chance.example.test",
       checkoutTtlMinutes: 30,
       storeCap: 10_000,
+      payoutDelayMs: 2000,
       shutdownDelayMs: 5000,
     });
   });
@@ -90,8 +91,8 @@ describe("loadConfig", () => {
   });
 
   it("reads the numbers and rejects what is out of range or not a whole number", () => {
-    const config = loadConfig(production({ PORT: "9090", SHUTDOWN_DELAY_MS: "1000", LOG_LEVEL: "debug", CHECKOUT_TTL_MINUTES: "5", STORE_CAP: "50" }));
-    expect(config).toMatchObject({ port: 9090, shutdownDelayMs: 1000, logLevel: "debug", checkoutTtlMinutes: 5, storeCap: 50 });
+    const config = loadConfig(production({ PORT: "9090", SHUTDOWN_DELAY_MS: "1000", LOG_LEVEL: "debug", CHECKOUT_TTL_MINUTES: "5", STORE_CAP: "50", PAYOUT_DELAY_MS: "0" }));
+    expect(config).toMatchObject({ port: 9090, shutdownDelayMs: 1000, logLevel: "debug", checkoutTtlMinutes: 5, storeCap: 50, payoutDelayMs: 0 });
     const refused = [
       ["PORT", "0"],
       ["PORT", "70000"],
@@ -103,6 +104,8 @@ describe("loadConfig", () => {
       ["CHECKOUT_TTL_MINUTES", "1441"],
       ["STORE_CAP", "9"],
       ["STORE_CAP", "1000001"],
+      ["PAYOUT_DELAY_MS", "-1"],
+      ["PAYOUT_DELAY_MS", "3600001"],
     ] as const;
     for (const [name, value] of refused) {
       expect(problemsOf(production({ [name]: value })), `${name}=${value}`).toEqual([expect.stringContaining(`${name} must be an integer`)]);

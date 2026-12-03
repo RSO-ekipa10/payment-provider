@@ -1,3 +1,4 @@
+import type { Payout } from "../domain/payout.js";
 import type { CheckoutSession } from "../domain/session.js";
 import type { StoredEvent } from "../usecases/ports.js";
 
@@ -23,6 +24,22 @@ export function sessionView(session: CheckoutSession, publicBaseUrl: string) {
 }
 
 const isoOrNull = (date: Date | null): string | null => date?.toISOString() ?? null;
+
+export function payoutView(payout: Payout) {
+  const { id, status, amount, currency, destination, metadata, failureReason, createdAt, settledAt } = payout;
+  return {
+    id,
+    object: "payout" as const,
+    status,
+    amount,
+    currency,
+    destination,
+    metadata,
+    failureReason,
+    createdAt: createdAt.toISOString(),
+    settledAt: isoOrNull(settledAt),
+  };
+}
 
 export function eventView({ event, delivery }: StoredEvent) {
   return {

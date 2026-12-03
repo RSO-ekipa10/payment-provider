@@ -1,12 +1,15 @@
 import { describe, expect, it } from "vitest";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import { initialDelivery, newEvent } from "../../src/domain/event.js";
+import { newPayout, settle } from "../../src/domain/payout.js";
+import type { Payout } from "../../src/domain/payout.js";
 import { complete, newSession } from "../../src/domain/session.js";
 import type { CheckoutSession } from "../../src/domain/session.js";
-import { sessionBody } from "../support/harness.js";
+import { payoutBody, sessionBody } from "../support/harness.js";
 
 const now = new Date("2026-11-01T10:00:00.000Z");
 const session = (n: number): CheckoutSession => newSession(sessionBody(), { id: `cs_${n}`, now, ttlMinutes: 30 });
+const payout = (n: number): Payout => newPayout(payoutBody(), { id: `po_${n}`, now });
 
 describe("MemoryStore", () => {
   it("stores and reads a session, and replaces it only while it has the expected status", async () => {
@@ -28,7 +31,7 @@ describe("MemoryStore", () => {
 
     await expect(store.createSession("k1", "f1", session(2))).resolves.toEqual({ kind: "replayed", value: session(1) });
     await expect(store.createSession("k1", "f2", session(2))).resolves.toEqual({ kind: "mismatch" });
-    expect(store.sizes()).toEqual({ sessions: 1, keys: 1, events: 0 });
+    expect(store.sizes()).toEqual({ sessions: 1, payouts: 0, keys: 1, events: 0 });
   });
 
   it("lists the open sessions that are due at a moment", async () => {
@@ -59,7 +62,7 @@ describe("MemoryStore", () => {
     // So k2 is unknown again and makes a new session, for which session 3 now makes room.
     await expect(store.createSession("k2", "f", session(5))).resolves.toEqual({ kind: "created", value: session(5) });
     await expect(store.getSession("cs_3")).resolves.toBeNull();
-    expect(store.sizes()).toEqual({ sessions: 3, keys: 3, events: 0 });
+    expect(store.sizes()).toEqual({ sessions: 3, payouts: 0, keys: 3, events: 0 });
   });
 
   it("stays within its cap however many requests come", async () => {
@@ -68,7 +71,45 @@ describe("MemoryStore", () => {
       const created = await store.createSession(`k${n}`, "f", session(n));
       if (created.kind === "created") await store.saveSession(complete(created.value), "open");
     }
-    expect(store.sizes()).toEqual({ sessions: 5, keys: 5, events: 0 });
+    expect(store.sizes()).toEqual({ sessions: 5, payouts: 0, keys: 5, events: 0 });
+  });
+
+  it("keeps payouts beside sessions: one Idempotency-Key may name one of each", async () => {
+    const store = new MemoryStore();
+    await store.createSession("k1", "f-session", session(1));
+
+    await expect(store.createPayout("k1", "f-payout", payout(1))).resolves.toEqual({ kind: "created", value: payout(1) });
+    await expect(store.createPayout("k1", "f-payout", payout(2))).resolves.toEqual({ kind: "replayed", value: payout(1) });
+    await expect(store.createPayout("k1", "f-session", payout(2))).resolves.toEqual({ kind: "mismatch" });
+    await expect(store.getPayout("po_1")).resolves.toEqual(payout(1));
+    await expect(store.getPayout("cs_1")).resolves.toBeNull();
+    expect(store.sizes()).toEqual({ sessions: 1, payouts: 1, keys: 2, events: 0 });
+  });
+
+  it("settles a payout only while it is still pending", async () => {
+    const store = new MemoryStore();
+    await store.createPayout("k1", "f", payout(1));
+    const paid = settle(payout(1), false, now);
+
+    await expect(store.savePayout(paid, "pending")).resolves.toBe(true);
+    await expect(store.savePayout(settle(payout(1), true, now), "pending")).resolves.toBe(false);
+    await expect(store.getPayout("po_1")).resolves.toEqual(paid);
+  });
+
+  it("caps payouts on their own: pending ones are never dropped, the oldest settled one is", async () => {
+    const store = new MemoryStore(2);
+    for (const n of [1, 2]) await store.createSession(`s${n}`, "f", session(n));
+    for (const n of [1, 2]) await store.createPayout(`p${n}`, "f", payout(n));
+    await store.saveEvent(newEvent("payout.paid", "po_1", { id: "evt_po_1", now }));
+
+    // The two pending payouts fill the payouts' cap; the open sessions count against their own.
+    await expect(store.createPayout("p3", "f", payout(3))).resolves.toEqual({ kind: "full" });
+    await store.savePayout(settle(payout(1), false, now), "pending");
+    await expect(store.createPayout("p3", "f", payout(3))).resolves.toEqual({ kind: "created", value: payout(3) });
+
+    await expect(store.getPayout("po_1")).resolves.toBeNull();
+    await expect(store.getEvent("evt_po_1")).resolves.toBeNull();
+    expect(store.sizes()).toEqual({ sessions: 2, payouts: 2, keys: 4, events: 0 });
   });
 
   it("keeps an event with a delivery not yet started, records its progress, and skips an event that is gone", async () => {

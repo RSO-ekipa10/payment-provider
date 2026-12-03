@@ -10,10 +10,11 @@ import {
   validateMetadata,
   validateReturnUrl,
 } from "../src/domain/input.js";
+import { newPayout, settle } from "../src/domain/payout.js";
 import { complete, decline, expire, isDue, newSession } from "../src/domain/session.js";
 import { sign, signatureHeader, verifySignature } from "../src/domain/signature.js";
 import { readContract, schemaErrors } from "./support/contracts.js";
-import { CANCEL_URL, SUCCESS_URL, sessionBody } from "./support/harness.js";
+import { CANCEL_URL, SUCCESS_URL, payoutBody, sessionBody } from "./support/harness.js";
 
 /** The domain error a call throws, to look at its code and field. */
 function refusal(work: () => unknown): DomainError {
@@ -142,6 +143,44 @@ describe("checkout session", () => {
     expect(session.status).toBe("open");
     for (const ended of [complete(session), decline(session), expire(session)]) {
       for (const change of [complete, decline, expire]) expect(refusal(() => change(ended)).code).toBe("invalid_state");
+    }
+  });
+});
+
+describe("payout", () => {
+  const now = new Date("2026-11-01T10:00:00.000Z");
+  const later = new Date("2026-11-01T10:00:02.000Z");
+  const pending = () => newPayout(payoutBody(), { id: "po_1", now });
+
+  it("starts pending, with no reason and no settling time", () => {
+    expect(pending()).toEqual({
+      id: "po_1",
+      status: "pending",
+      amount: 5000,
+      currency: "EUR",
+      destination: "acct-trader-1",
+      metadata: { withdrawalId: "wd-1" },
+      failureReason: null,
+      createdAt: now,
+      settledAt: null,
+    });
+  });
+
+  it("checks every field it is made of", () => {
+    const fieldOf = (fields: Record<string, unknown>) => refusal(() => newPayout(payoutBody(fields), { id: "po_1", now })).field;
+    expect(fieldOf({ amount: 1_000_001 })).toBe("amount");
+    expect(fieldOf({ currency: "eur" })).toBe("currency");
+    expect(fieldOf({ destination: "" })).toBe("destination");
+    expect(fieldOf({ metadata: [] })).toBe("metadata");
+  });
+
+  it("settles once: paid, or failed as declined, and never again", () => {
+    const payout = pending();
+    expect(settle(payout, false, later)).toMatchObject({ status: "paid", failureReason: null, settledAt: later });
+    expect(settle(payout, true, later)).toMatchObject({ status: "failed", failureReason: "declined", settledAt: later });
+    expect(payout.status).toBe("pending");
+    for (const ended of [settle(payout, false, later), settle(payout, true, later)]) {
+      expect(refusal(() => settle(ended, false, later)).code).toBe("invalid_state");
     }
   });
 });

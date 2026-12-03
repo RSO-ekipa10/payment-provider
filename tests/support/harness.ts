@@ -2,10 +2,12 @@ import { Writable } from "node:stream";
 import type { FastifyInstance, InjectOptions } from "fastify";
 import { MemoryStore } from "../../src/adapters/memory/memory-store.js";
 import type { ProviderEvent } from "../../src/domain/event.js";
+import type { NewPayoutInput } from "../../src/domain/payout.js";
 import type { CheckoutSession, NewSessionInput } from "../../src/domain/session.js";
 import { createLogger } from "../../src/logger.js";
 import { CompleteCheckout, CreateCheckoutSession, ExpireSessions, GetCheckoutSession } from "../../src/usecases/checkout-sessions.js";
-import type { Clock, IdGenerator, Logger, UseCaseDeps, WebhookQueue } from "../../src/usecases/ports.js";
+import { CreatePayout, GetPayout, SettlePayout } from "../../src/usecases/payouts.js";
+import type { Clock, IdGenerator, Logger, Scheduler, UseCaseDeps, WebhookQueue } from "../../src/usecases/ports.js";
 import { GetEvent, GetTestMode, SetTestMode } from "../../src/usecases/test-mode.js";
 import { buildApp } from "../../src/web/app.js";
 
@@ -32,11 +34,16 @@ export class TestClock implements Clock {
 /** Predictable ids of the real shape: the prefix and 24 characters. */
 export class SequentialIds implements IdGenerator {
   private sessions = 0;
+  private payouts = 0;
   private events = 0;
   private readonly pad = (n: number): string => String(n).padStart(24, "0");
   newSessionId(): string {
     this.sessions += 1;
     return `cs_${this.pad(this.sessions)}`;
+  }
+  newPayoutId(): string {
+    this.payouts += 1;
+    return `po_${this.pad(this.payouts)}`;
   }
   newEventId(): string {
     this.events += 1;
@@ -69,11 +76,27 @@ export class RecordingLogger implements Logger {
   }
 }
 
+/** Holds the tasks the use cases schedule; a test runs them when it chooses. */
+export class ManualScheduler implements Scheduler {
+  readonly tasks: Array<{ delayMs: number; task: () => Promise<void> | void }> = [];
+  after(delayMs: number, task: () => Promise<void> | void): void {
+    this.tasks.push({ delayMs, task });
+  }
+  /** Runs and removes every task held now. */
+  async runAll(): Promise<number> {
+    const due = this.tasks.splice(0);
+    for (const { task } of due) await task();
+    return due.length;
+  }
+}
+
 export interface CoreOptions {
-  /** Sessions the store keeps at most. */
+  /** Sessions, and payouts, the store keeps at most. */
   cap?: number;
   /** Lifetime of a session. */
   ttlMinutes?: number;
+  /** How long a payout waits before it settles. */
+  payoutDelayMs?: number;
 }
 
 /** The use cases over the in-memory store, with a clock, ids and a logger the test can look into. */
@@ -83,17 +106,22 @@ export function createCore(options: CoreOptions = {}) {
   const ids = new SequentialIds();
   const logger = new RecordingLogger();
   const webhooks = new RecordingWebhooks();
+  const scheduler = new ManualScheduler();
   const deps: UseCaseDeps = { store, clock, ids, webhooks, logger };
+  const settlePayout = new SettlePayout(deps);
   const useCases = {
     createCheckoutSession: new CreateCheckoutSession(deps, options.ttlMinutes ?? 30),
     getCheckoutSession: new GetCheckoutSession(deps),
     completeCheckout: new CompleteCheckout(deps),
     expireSessions: new ExpireSessions(deps),
+    createPayout: new CreatePayout(deps, scheduler, options.payoutDelayMs ?? 2000, settlePayout),
+    getPayout: new GetPayout(deps),
+    settlePayout,
     getEvent: new GetEvent(deps),
     getTestMode: new GetTestMode(deps),
     setTestMode: new SetTestMode(deps),
   };
-  return { store, clock, ids, webhooks, logger, deps, useCases };
+  return { store, clock, ids, webhooks, scheduler, logger, deps, useCases };
 }
 
 /** A valid body for POST /v1/checkout-sessions, changed by `fields`. */
@@ -103,6 +131,15 @@ export const sessionBody = (fields: Record<string, unknown> = {}): NewSessionInp
   metadata: { depositId: "dep-1" },
   successUrl: SUCCESS_URL,
   cancelUrl: CANCEL_URL,
+  ...fields,
+});
+
+/** A valid body for POST /v1/payouts, changed by `fields`. */
+export const payoutBody = (fields: Record<string, unknown> = {}): NewPayoutInput & Record<string, unknown> => ({
+  amount: 5000,
+  currency: "EUR",
+  destination: "acct-trader-1",
+  metadata: { withdrawalId: "wd-1" },
   ...fields,
 });
 
@@ -138,8 +175,10 @@ export async function createHarness(options: CoreOptions = {}) {
 
   /** POST /v1/checkout-sessions with the key and an Idempotency-Key. */
   const createSession = (key = "key-1", body: unknown = sessionBody()) => api("POST", "/v1/checkout-sessions", body, key);
+  /** POST /v1/payouts with the key and an Idempotency-Key. */
+  const createPayout = (key = "key-1", body: unknown = payoutBody()) => api("POST", "/v1/payouts", body, key);
 
-  return { ...core, app, auth, call, api, createSession, setDraining: (value: boolean) => (draining.value = value) };
+  return { ...core, app, auth, call, api, createSession, createPayout, setDraining: (value: boolean) => (draining.value = value) };
 }
 
 /** A stream that keeps what is written to it, to read a logger's output. */

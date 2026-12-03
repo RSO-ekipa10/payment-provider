@@ -1,4 +1,5 @@
 import type { Delivery, ProviderEvent } from "../domain/event.js";
+import type { Payout, PayoutStatus } from "../domain/payout.js";
 import type { CheckoutSession, SessionStatus } from "../domain/session.js";
 
 // What the use cases need from outside; the adapters implement it.
@@ -10,6 +11,8 @@ export interface Clock {
 export interface IdGenerator {
   /** "cs_" and 24 random base64url characters. */
   newSessionId(): string;
+  /** "po_" and 24 random base64url characters. */
+  newPayoutId(): string;
   /** "evt_" and 24 random base64url characters. */
   newEventId(): string;
 }
@@ -39,7 +42,8 @@ export interface StoredEvent {
 
 /**
  * The provider's state. Each method is atomic towards the others, so two requests with one key never make two
- * resources. The adapter is bounded: to make room it drops the oldest finished resource with its key and its events.
+ * resources. The adapter is bounded, sessions and payouts each on their own: to make room it drops the oldest finished
+ * one with its key and its events.
  */
 export interface Store {
   /** Stores the session under the key, unless the key was used: then the earlier session, or "mismatch". */
@@ -50,6 +54,11 @@ export interface Store {
   /** The open sessions whose expiresAt is at or before `now`. */
   dueSessions(now: Date): Promise<CheckoutSession[]>;
 
+  createPayout(key: string, fingerprint: string, payout: Payout): Promise<Created<Payout>>;
+  getPayout(id: string): Promise<Payout | null>;
+  /** Replaces the payout only while it still has the status `expected`; false when it changed meanwhile or is gone. */
+  savePayout(payout: Payout, expected: PayoutStatus): Promise<boolean>;
+
   /** Keeps the event with a delivery that has not started. */
   saveEvent(event: ProviderEvent): Promise<void>;
   getEvent(id: string): Promise<StoredEvent | null>;
@@ -58,6 +67,11 @@ export interface Store {
 
   getTestMode(): Promise<TestMode>;
   setTestMode(mode: TestMode): Promise<void>;
+}
+
+/** Runs a task once, later: timers in production, a hand-driven list in the tests. */
+export interface Scheduler {
+  after(delayMs: number, task: () => Promise<void> | void): void;
 }
 
 /** Hands an event to the webhook sender, which works in the background: it never throws and never makes the caller wait. */

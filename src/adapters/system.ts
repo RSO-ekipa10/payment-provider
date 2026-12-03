@@ -8,5 +8,6 @@ export const newId = (prefix: string): string => `${prefix}_${randomBytes(18).to
 
 export const randomIds: IdGenerator = {
   newSessionId: () => newId("cs"),
+  newPayoutId: () => newId("po"),
   newEventId: () => newId("evt"),
 };
