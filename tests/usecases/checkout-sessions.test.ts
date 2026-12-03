@@ -1,0 +1,111 @@
+import { describe, expect, it } from "vitest";
+import { createCore, openSession, sessionBody } from "../support/harness.js";
+
+describe("CreateCheckoutSession", () => {
+  it("opens a session that expires after the lifetime, and logs it without the whole id", async () => {
+    const core = createCore({ ttlMinutes: 15 });
+
+    const { session, replayed } = await core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: sessionBody() });
+
+    expect(replayed).toBe(false);
+    expect(session).toMatchObject({ id: "cs_000000000000000000000001", status: "open", amount: 1250 });
+    expect(session.expiresAt.getTime() - session.createdAt.getTime()).toBe(15 * 60_000);
+    expect(core.logger.lines).toEqual([expect.objectContaining({ fields: { session: "cs_000", amount: 1250, currency: "EUR" } })]);
+    expect(JSON.stringify(core.logger.lines)).not.toContain(session.id);
+  });
+
+  it("answers a repeat of key and body with the first session, whatever order the body's keys come in", async () => {
+    const core = createCore();
+    const first = await openSession(core, "dep-1");
+    const reordered = Object.fromEntries(Object.entries(sessionBody()).reverse());
+
+    const again = await core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: reordered as ReturnType<typeof sessionBody> });
+
+    expect(again).toEqual({ session: first, replayed: true });
+    expect(core.store.sizes()).toEqual({ sessions: 1, keys: 1 });
+  });
+
+  it("takes missing metadata for empty metadata", async () => {
+    const core = createCore();
+    const { metadata: _left, ...withoutMetadata } = sessionBody({ metadata: {} });
+    await core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: sessionBody({ metadata: {} }) });
+
+    const again = await core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: withoutMetadata });
+
+    expect(again.replayed).toBe(true);
+  });
+
+  it.each([
+    ["amount", { amount: 1251 }],
+    ["metadata", { metadata: { depositId: "dep-2" } }],
+    ["successUrl", { successUrl: "https://shop.example.test/other" }],
+    ["cancelUrl", { cancelUrl: "https://shop.example.test/other" }],
+  ])("answers 409 for the same key with another %s", async (_field, fields) => {
+    const core = createCore();
+    await openSession(core, "dep-1");
+
+    await expect(core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: sessionBody(fields) })).rejects.toMatchObject({
+      kind: "conflict",
+      code: "idempotency_key_reused",
+    });
+  });
+
+  it("makes one session of two identical requests that arrive together", async () => {
+    const core = createCore();
+    const create = () => core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: sessionBody() });
+
+    const [first, second] = await Promise.all([create(), create()]);
+
+    expect(second?.session.id).toBe(first?.session.id);
+    expect([first?.replayed, second?.replayed].sort()).toEqual([false, true]);
+    expect(core.store.sizes().sessions).toBe(1);
+  });
+
+  it("refuses a bad key and a bad body with an error naming the field", async () => {
+    const { useCases, store } = createCore();
+
+    await expect(useCases.createCheckoutSession.execute({ idempotencyKey: undefined, input: sessionBody() })).rejects.toMatchObject({
+      kind: "validation",
+      fields: [{ field: "Idempotency-Key" }],
+    });
+    await expect(useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: sessionBody({ amount: 0 }) })).rejects.toMatchObject({
+      kind: "validation",
+      fields: [{ field: "amount" }],
+    });
+    expect(store.sizes().sessions).toBe(0);
+  });
+});
+
+describe("GetCheckoutSession", () => {
+  it("returns the session, and 404 for one that does not exist", async () => {
+    const core = createCore();
+    const session = await openSession(core);
+
+    await expect(core.useCases.getCheckoutSession.execute(session.id)).resolves.toEqual(session);
+    await expect(core.useCases.getCheckoutSession.execute("cs_unknown")).rejects.toMatchObject({ kind: "not_found", code: "session_not_found" });
+  });
+
+  it("turns a session past its time into expired on the first read, and only once", async () => {
+    const core = createCore({ ttlMinutes: 30 });
+    const session = await openSession(core);
+    core.clock.advanceMinutes(29);
+    await expect(core.useCases.getCheckoutSession.execute(session.id)).resolves.toMatchObject({ status: "open" });
+
+    core.clock.advanceMinutes(1);
+    const reads = await Promise.all([1, 2, 3].map(() => core.useCases.getCheckoutSession.execute(session.id)));
+
+    expect(reads.map((read) => read.status)).toEqual(["expired", "expired", "expired"]);
+    await expect(core.store.getSession(session.id)).resolves.toMatchObject({ status: "expired" });
+    expect(core.logger.lines.filter((line) => line.message === "A checkout session expired")).toHaveLength(1);
+  });
+
+  it("shows an expired session on a repeated create too", async () => {
+    const core = createCore({ ttlMinutes: 30 });
+    await openSession(core, "dep-1");
+    core.clock.advanceMinutes(31);
+
+    const again = await core.useCases.createCheckoutSession.execute({ idempotencyKey: "dep-1", input: sessionBody() });
+
+    expect(again).toMatchObject({ replayed: true, session: { status: "expired" } });
+  });
+});
