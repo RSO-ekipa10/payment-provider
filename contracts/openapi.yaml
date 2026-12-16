@@ -248,10 +248,11 @@ paths:
       operationId: showCheckoutPage
       summary: The payment page of a session
       description: |
-        A small HTML page with the amount, the metadata and two buttons, Pay and Decline, each a form that posts to
-        `{id}/pay` or `{id}/decline`. Every value on it is escaped, and the page loads nothing from anywhere
-        (`Content-Security-Policy: default-src 'none'`). For a session that is no longer open the page says so and the
-        status is `409`.
+        A small HTML page with the amount, the metadata under readable labels (`depositId` as "Deposit ID") and two
+        buttons, Pay and Decline, each a form that posts to `{id}/pay` or `{id}/decline`.
+        Every value on it is escaped, and the page loads nothing from anywhere
+        (`Content-Security-Policy: default-src 'none'`). For a session that is no longer open the page says so, links
+        back to the merchant's return URL, and the status is `409`.
       security: []
       parameters:
         - $ref: '#/components/parameters/ObjectId'

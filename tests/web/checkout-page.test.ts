@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { newSession } from "../../src/domain/session.js";
-import { contentSecurityPolicy, escapeHtml, formatAmount, renderCheckoutPage } from "../../src/web/checkout-page.js";
+import { contentSecurityPolicy, escapeHtml, formatAmount, metadataLabel, renderCheckoutPage } from "../../src/web/checkout-page.js";
 import { CANCEL_URL, SUCCESS_URL, createHarness, sessionBody } from "../support/harness.js";
 
 /** A harness with one open session; `page` is its path. */
@@ -14,7 +14,7 @@ async function withSession(fields: Record<string, unknown> = {}) {
 }
 
 describe("GET /checkout/{id}", () => {
-  it("shows the amount, the metadata and two buttons that post beside the page", async () => {
+  it("shows the amount, the metadata under readable labels and two buttons that post beside the page", async () => {
     const { open, id } = await withSession({ amount: 1250, metadata: { depositId: "dep-1", tenantId: "tenant-1" } });
 
     const response = await open();
@@ -22,9 +22,21 @@ describe("GET /checkout/{id}", () => {
     expect(response.statusCode).toBe(200);
     expect(response.headers["content-type"]).toBe("text/html; charset=utf-8");
     expect(response.body).toContain("<h1>Pay 12.50 EUR</h1>");
-    expect(response.body).toContain("<dt>depositId</dt><dd>dep-1</dd><dt>tenantId</dt><dd>tenant-1</dd>");
+    expect(response.body).toContain("<dt>Deposit ID</dt><dd>dep-1</dd><dt>Tenant ID</dt><dd>tenant-1</dd>");
     expect(response.body).toContain(`<form method="post" action="${id}/pay">`);
     expect(response.body).toContain(`<form method="post" action="${id}/decline">`);
+  });
+
+  it("writes metadata keys as labels", () => {
+    expect(["depositId", "tenant_id", "withdrawal-id", "returnURL", "plain", "__proto__", "___"].map(metadataLabel)).toEqual([
+      "Deposit ID",
+      "Tenant ID",
+      "Withdrawal ID",
+      "Return URL",
+      "Plain",
+      "Proto",
+      "___",
+    ]);
   });
 
   it("escapes every value a caller chose", async () => {
@@ -137,7 +149,7 @@ describe("POST /checkout/{id}/pay and /decline", () => {
       expect(again.statusCode, button).toBe(409);
       expect(again.headers["content-type"]).toBe("text/html; charset=utf-8");
       expect(again.body).toContain("This payment is complete.");
-      expect(again.body).toContain(`<a href="${SUCCESS_URL}">Continue to the shop</a>`);
+      expect(again.body).toContain(`<a href="${SUCCESS_URL}">Return to the merchant</a>`);
     }
     expect((await open()).statusCode).toBe(409);
     expect(webhooks.types()).toEqual(["checkout.session.completed"]);
@@ -151,7 +163,7 @@ describe("POST /checkout/{id}/pay and /decline", () => {
     expect(answers.map((answer) => answer.statusCode).sort()).toEqual([303, 409]);
   });
 
-  it("shows a declined session as declined, with the way back to the shop", async () => {
+  it("shows a declined session as declined, with the way back to the merchant", async () => {
     const { press, open } = await withSession();
     await press("decline");
 
@@ -159,7 +171,7 @@ describe("POST /checkout/{id}/pay and /decline", () => {
 
     expect(statusCode).toBe(409);
     expect(body).toContain("This payment was declined.");
-    expect(body).toContain(`<a href="${CANCEL_URL}">Back to the shop</a>`);
+    expect(body).toContain(`<a href="${CANCEL_URL}">Return to the merchant</a>`);
   });
 
   it("shows a session past its time as expired, on the page and on both buttons, with one event, and does not pay it late", async () => {
@@ -169,6 +181,7 @@ describe("POST /checkout/{id}/pay and /decline", () => {
     for (const answer of [await open(), await press("pay"), await press("decline")]) {
       expect(answer.statusCode).toBe(409);
       expect(answer.body).toContain("This payment has expired.");
+      expect(answer.body).toContain(`<a href="${CANCEL_URL}">Return to the merchant</a>`);
     }
     expect(webhooks.types()).toEqual(["checkout.session.expired"]);
   });

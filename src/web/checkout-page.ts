@@ -10,6 +10,17 @@ export const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (ch
 /** 1234 cents in EUR as "12.34 EUR". */
 export const formatAmount = (cents: number, currency: string): string => `${(cents / 100).toFixed(2)} ${currency}`;
 
+/** A metadata key as a label: "depositId" and "deposit_id" both read "Deposit ID"; a key without words stays as it is. */
+export function metadataLabel(key: string): string {
+  const words = key
+    .replace(/([a-z\d])([A-Z])/g, "$1 $2")
+    .split(/[\s_-]+/)
+    .filter((word) => word !== "");
+  if (words.length === 0) return key;
+  const label = words.map((word) => (word.toLowerCase() === "id" ? "ID" : word)).join(" ");
+  return label.charAt(0).toUpperCase() + label.slice(1);
+}
+
 /**
  * A return URL's origin when it is nothing but scheme, host and port, else null. Only such a value may go into the
  * policy header: a host name could carry characters the header uses as separators.
@@ -77,7 +88,7 @@ ${content}
 /** An open session: what is paid, and the two buttons, as forms that post to ./pay and ./decline beside the page. */
 export function renderCheckoutPage(session: CheckoutSession): string {
   const amount = escapeHtml(formatAmount(session.amount, session.currency));
-  const rows = Object.entries(session.metadata).map(([key, value]) => `<dt>${escapeHtml(key)}</dt><dd>${escapeHtml(value)}</dd>`);
+  const rows = Object.entries(session.metadata).map(([key, value]) => `<dt>${escapeHtml(metadataLabel(key))}</dt><dd>${escapeHtml(value)}</dd>`);
   const path = escapeHtml(encodeURIComponent(session.id));
   return page(
     "Test payment",
@@ -97,7 +108,7 @@ const ENDED: Readonly<Record<Exclude<SessionStatus, "open">, string>> = {
   expired: "This payment has expired.",
 };
 
-/** A session that cannot change any more: what became of it, and the way back to the shop. */
+/** A session that cannot change any more: what became of it, and the way back to the merchant. */
 export function renderFinalPage(session: CheckoutSession): string {
   const paid = session.status === "completed";
   const heading = session.status === "open" ? "This payment is closed." : ENDED[session.status];
@@ -105,7 +116,7 @@ export function renderFinalPage(session: CheckoutSession): string {
     "Payment closed",
     [
       `<h1>${escapeHtml(heading)}</h1>`,
-      `<p><a href="${escapeHtml(paid ? session.successUrl : session.cancelUrl)}">${paid ? "Continue to the shop" : "Back to the shop"}</a></p>`,
+      `<p><a href="${escapeHtml(paid ? session.successUrl : session.cancelUrl)}">Return to the merchant</a></p>`,
       `<p class="small">Payment ${escapeHtml(session.id)}</p>`,
     ].join("\n"),
   );
