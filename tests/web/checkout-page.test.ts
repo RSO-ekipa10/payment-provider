@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { newSession } from "../../src/domain/session.js";
-import { contentSecurityPolicy, escapeHtml, formatAmount, metadataLabel, renderCheckoutPage } from "../../src/web/checkout-page.js";
+import { contentSecurityPolicy, escapeHtml, formatAmount, formatTimeLeft, metadataLabel, renderCheckoutPage } from "../../src/web/checkout-page.js";
 import { CANCEL_URL, SUCCESS_URL, createHarness, sessionBody } from "../support/harness.js";
 
 /** A harness with one open session; `page` is its path. */
@@ -27,7 +27,27 @@ describe("GET /checkout/{id}", () => {
     expect(response.body).toContain(`<form method="post" action="${id}/decline">`);
   });
 
-  it("writes metadata keys as labels", () => {
+  it("says how long the session stays open, counted by the provider's clock, and no clock time", async () => {
+    const { open, clock } = await withSession();
+
+    expect((await open()).body).toContain("Closes in 30 minutes.");
+    clock.advanceMinutes(25);
+    const { body } = await open();
+
+    expect(body).toContain("Closes in 5 minutes.");
+    expect(body).not.toMatch(/\d{2}:\d{2}/);
+  });
+
+  it("writes the time left in words and metadata keys as labels", () => {
+    expect([59_999, 60_000, 89_999, 30 * 60_000 - 50, 119 * 60_000, 120 * 60_000, 1440 * 60_000 - 50].map(formatTimeLeft)).toEqual([
+      "less than a minute",
+      "1 minute",
+      "1 minute",
+      "30 minutes",
+      "119 minutes",
+      "2 hours",
+      "24 hours",
+    ]);
     expect(["depositId", "tenant_id", "withdrawal-id", "returnURL", "plain", "__proto__", "___"].map(metadataLabel)).toEqual([
       "Deposit ID",
       "Tenant ID",
@@ -56,7 +76,7 @@ describe("GET /checkout/{id}", () => {
     expect(formatAmount(1_000_000, "EUR")).toBe("10000.00 EUR");
     expect(escapeHtml(`<&>"'`)).toBe("&lt;&amp;&gt;&quot;&#39;");
     const session = { ...newSession(sessionBody(), { id: "cs_<x>", now: new Date(), ttlMinutes: 1 }), currency: "<EUR>" as "EUR" };
-    const html = renderCheckoutPage(session);
+    const html = renderCheckoutPage(session, new Date());
     expect(html).toContain("12.50 &lt;EUR&gt;");
     expect(html).toContain('action="cs_%3Cx%3E/pay"');
   });

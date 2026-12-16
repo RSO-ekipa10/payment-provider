@@ -10,6 +10,17 @@ export const escapeHtml = (text: string): string => text.replace(/[&<>"']/g, (ch
 /** 1234 cents in EUR as "12.34 EUR". */
 export const formatAmount = (cents: number, currency: string): string => `${(cents / 100).toFixed(2)} ${currency}`;
 
+/**
+ * The time a session has left, as "30 minutes" or "less than a minute". Relative on purpose: the page is rendered
+ * here without the buyer's time zone, so a clock time would be the server's.
+ */
+export function formatTimeLeft(ms: number): string {
+  if (ms < 60_000) return "less than a minute";
+  const minutes = Math.round(ms / 60_000);
+  if (minutes >= 120) return `${Math.floor(minutes / 60)} hours`;
+  return minutes === 1 ? "1 minute" : `${minutes} minutes`;
+}
+
 /** A metadata key as a label: "depositId" and "deposit_id" both read "Deposit ID"; a key without words stays as it is. */
 export function metadataLabel(key: string): string {
   const words = key
@@ -86,9 +97,10 @@ ${content}
 }
 
 /** An open session: what is paid, and the two buttons, as forms that post to ./pay and ./decline beside the page. */
-export function renderCheckoutPage(session: CheckoutSession): string {
+export function renderCheckoutPage(session: CheckoutSession, now: Date): string {
   const amount = escapeHtml(formatAmount(session.amount, session.currency));
   const rows = Object.entries(session.metadata).map(([key, value]) => `<dt>${escapeHtml(metadataLabel(key))}</dt><dd>${escapeHtml(value)}</dd>`);
+  const left = formatTimeLeft(session.expiresAt.getTime() - now.getTime());
   const path = escapeHtml(encodeURIComponent(session.id));
   return page(
     "Test payment",
@@ -97,7 +109,7 @@ export function renderCheckoutPage(session: CheckoutSession): string {
       ...(rows.length > 0 ? [`<dl>${rows.join("")}</dl>`] : []),
       `<form method="post" action="${path}/pay"><button class="pay" type="submit">Pay ${amount}</button></form>`,
       `<form method="post" action="${path}/decline"><button type="submit">Decline</button></form>`,
-      `<p class="small">Payment ${escapeHtml(session.id)}, open until ${escapeHtml(session.expiresAt.toISOString())}</p>`,
+      `<p class="small">Closes in ${left}. Payment ${escapeHtml(session.id)}</p>`,
     ].join("\n"),
   );
 }

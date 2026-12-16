@@ -29,8 +29,9 @@ payments, not its flows. In short:
 - The payment page `/checkout/{id}` is public, as a real provider's is: whoever holds the link (an id of 144 random
   bits) can pay or decline that one session. Pay and Decline end an open session once and redirect with `303` to the
   merchant's success or cancel URL; a session that already ended shows a `409` page saying how, with a link back
-  there. Metadata keys are shown as labels (`depositId` as "Deposit ID"). Every value on the page is escaped, it loads
-  nothing from anywhere (`Content-Security-Policy: default-src 'none'`), and no log line holds a session's whole id.
+  there. Metadata keys are shown as labels (`depositId` as "Deposit ID") and the time left in words ("Closes in 30
+  minutes"): the page is rendered without the buyer's time zone. Every value on the page is escaped, it loads nothing
+  from anywhere (`Content-Security-Policy: default-src 'none'`), and no log line holds a session's whole id.
 - `POST /v1/payouts` needs an `Idempotency-Key` as well, and a `destination` (the receiving account, 1 to 200
   characters). The payout starts `pending` and settles `PAYOUT_DELAY_MS` later, once: `paid`, or `failed` with
   `failureReason: "declined"` when the test mode declines payouts at that moment. A repeated request never pays twice.

@@ -158,6 +158,7 @@ export async function createHarness(options: CoreOptions = {}) {
     useCases: core.useCases,
     apiKey: API_KEY,
     publicBaseUrl: PUBLIC_BASE_URL,
+    clock: core.clock,
     health: { isDraining: () => draining.value },
   });
   await app.ready();

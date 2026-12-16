@@ -2,6 +2,7 @@ import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
 import type { FastifyBaseLogger, FastifyInstance } from "fastify";
 import type { Logger as PinoLogger } from "pino";
+import type { Clock } from "../usecases/ports.js";
 import { apiKeyAuth, isApiRequest } from "./auth.js";
 import type { UseCases } from "./context.js";
 import { frameworkErrorHandler, registerProblemHandlers } from "./problems.js";
@@ -17,6 +18,8 @@ export interface WebDeps {
   apiKey: string;
   /** Where browsers reach the payment pages, without a trailing slash. */
   publicBaseUrl: string;
+  /** The use cases' clock; the payment page counts the time a session has left by it. */
+  clock: Clock;
   health: HealthChecks;
 }
 
@@ -85,7 +88,7 @@ export function buildApp(deps: WebDeps): FastifyInstance {
   registerProblemHandlers(app);
   registerHealthRoutes(app, deps.health);
   registerApiRoutes(app, deps.useCases, deps.publicBaseUrl);
-  registerCheckoutRoutes(app, deps.useCases);
+  registerCheckoutRoutes(app, deps.useCases, deps.clock);
 
   return app;
 }
