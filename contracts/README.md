@@ -154,10 +154,13 @@ export function verifySignature(secret: string, header: string, rawBody: string,
 ## The payment page
 
 `GET {url}` (the session's `url`) is public: no API key. It shows the amount, the metadata and two buttons, and loads
-nothing from anywhere. The buttons are forms posting to `/checkout/{id}/pay` and `/checkout/{id}/decline`, and the
-answer is a `303` to your `successUrl` or `cancelUrl`. A session that is no longer open (completed, declined or expired)
-gets a page saying so, with status `409`. `PUBLIC_BASE_URL` sets the host in `url`: make it the address at which the
-buyer's browser reaches the provider (through the gateway, where only the `/checkout` prefix is public).
+nothing from anywhere. A metadata key appears as a label (`depositId` as "Deposit ID"), and the page says how long the
+session stays open ("Closes in 30 minutes"), never a clock time. The buttons are forms posting to
+`/checkout/{id}/pay` and `/checkout/{id}/decline`, and the answer is a `303` to your `successUrl` or `cancelUrl`. A
+session that is no longer open (completed, declined or expired) gets a page saying so, with status `409` and a link
+back to you: the `successUrl` of a completed session, else the `cancelUrl`. `PUBLIC_BASE_URL` sets the host in `url`:
+make it the address at which the buyer's browser reaches the provider (through the gateway, where only the `/checkout`
+prefix is public).
 
 ## Settings
 

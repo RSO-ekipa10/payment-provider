@@ -57,6 +57,7 @@ export function composeProvider(settings: ProviderSettings, parts: ProviderParts
     logger,
     apiKey: settings.providerApiKey,
     publicBaseUrl: settings.publicBaseUrl,
+    clock,
     health: { isDraining: () => draining },
     useCases: {
       createCheckoutSession: new CreateCheckoutSession(deps, settings.checkoutTtlMinutes),
