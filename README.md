@@ -52,6 +52,7 @@ secret ones from the Secret `payment-provider-env`, which the pipeline makes fro
 |---|---|---|---|
 | `APP_ENV` | `production` | no | `local` lets the two secrets and `PUBLIC_BASE_URL` fall back to local values; every other value requires them |
 | `PORT` | `8080` | no | HTTP port |
+| `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
 | `PROVIDER_API_KEY` | required (a local value when `local`) | **yes** | The one merchant's API key, at least 16 characters; the payments service sends it as its bearer token |
 | `WEBHOOK_SECRET` | required (a local value when `local`) | **yes** | Signs the webhooks, at least 16 characters; the payments service checks the signature with the same value |
@@ -82,14 +83,44 @@ What follows:
   every minute expires the ones nobody looks at, so their event goes out too.
 - **One replica.** A second Pod would hold other sessions, so the chart allows exactly one, updated with `Recreate`.
 
+## Metrics
+
+The service counts and times every request it answers: rate, errors and duration of its HTTP API, in the Prometheus
+text format. The names, the labels and the port are those of the platform's other Node services, so one dashboard reads
+them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts)
+(prom-client 15).
+
+| Series | Type | Labels |
+|---|---|---|
+| `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
+| `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
+| `process_*`, `nodejs_*` | prom-client's default process metrics | |
+
+- **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
+  The API port never serves `/metrics`, so the gateway cannot route to it. The listener starts before the API does
+  and closes after it. Every service has the same default, so two of them started on one machine need different
+  ports.
+- **`route`** is the route's template (`/v1/checkout-sessions/:id`, `/checkout/:id/pay`), or `unmatched` for a path
+  no route matches: its `404`, or the `401` of a `/v1` path asked without the key. An id never becomes a label value,
+  so the number of series stays bounded and a session's id, which opens its payment page, stays out of the metrics.
+- **`tenant`** is always `none`. The key stands for the one merchant and no request carries a verified tenant; a
+  `tenantId` in a session's metadata is the caller's own word and never a label.
+- **Errors** are the `status_code` values from 400 up. The duration runs from the arrival of the request to the end
+  of its answer, the key check included.
+- **In the chart** the port is the value `metrics.port`: rendered as `METRICS_PORT`, as the container port `metrics`
+  and into the Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port` and `prometheus.io/path: /metrics`,
+  where Prometheus finds its target. The Service does not expose it, and rendering fails when it equals
+  `service.port`. With `networkPolicy.enabled`, only the namespace `networkPolicy.metrics.namespace` (`monitoring`)
+  reaches the port.
+
 ## Shutdown
 
 On SIGTERM (Kubernetes) or SIGINT the service first answers `503` on `/health/ready` and keeps serving for
-`SHUTDOWN_DELAY_MS`, so the load balancer stops sending requests; then it stops accepting connections and finishes the
-requests in flight. Only then does it stop the sweep, the payout timers and the webhook sender: what runs finishes,
-payouts and retries that are still waiting are dropped and logged. A second signal changes nothing. A timer ends the
-process with exit code 1 when all that takes more than the delay plus 10 seconds. The sequence is in `src/shutdown.ts`
-and is tested with fake timers.
+`SHUTDOWN_DELAY_MS`, so the load balancer stops sending requests; then it stops accepting connections, finishes the
+requests in flight and closes the metrics listener. Only then does it stop the sweep, the payout timers and the
+webhook sender: what runs finishes, payouts and retries that are still waiting are dropped and logged. A second
+signal changes nothing. A timer ends the process with exit code 1 when all that takes more than the delay plus 10
+seconds. The sequence is in `src/shutdown.ts` and is tested with fake timers.
 
 ## Run locally
 
@@ -102,8 +133,9 @@ APP_ENV=local PORT=8082 npm start
 ```
 
 A local run takes the API key `provider-local-api-key` and signs with `provider-local-webhook-secret`; set
-`WEBHOOK_URL` to where your payments service listens. `compose.yaml` runs the provider in a container on port 8082 and
-posts to a payments service on the host at port 8083. For example:
+`WEBHOOK_URL` to where your payments service listens. Its metrics are at `http://localhost:9464/metrics`.
+`compose.yaml` runs the provider in a container on port 8082 and posts to a payments service on the host at port 8083.
+For example:
 
 ```bash
 P=http://localhost:8082; AUTH='Authorization: Bearer provider-local-api-key'; JSON='Content-Type: application/json'
@@ -131,11 +163,17 @@ Nothing needs Docker or the network: where HTTP is real, the test starts a recei
 |---|---|
 | `tests/domain.test.ts` | The input rules, how sessions and payouts may change state, the fingerprint, the signature against the worked example of `contracts/README.md` |
 | `tests/usecases/` | Idempotency (a repeat, another body, two requests at once), expiry when read and by the sweep, payouts settled once and by the test mode of that moment, the caps |
-| `tests/web/` | Every status the API and the payment page give (`303`, `400`, `401`, `404`, `409`, `413`, `414`, `415`, `503`), the key check, the escaped page and its CSP |
-| `tests/adapters/` | The store's caps per kind, the timers, the webhook sender with fake timers (backoff, give-up, order, stop) and over real HTTP (signature, no redirect, timeout) |
+| `tests/web/` | Every status the API and the payment page give (`303`, `400`, `401`, `404`, `409`, `413`, `414`, `415`, `503`), the key check, the escaped page and its CSP, how each kind of request is counted |
+| `tests/adapters/` | The store's caps per kind, the timers, the webhook sender with fake timers (backoff, give-up, order, stop) and over real HTTP (signature, no redirect, timeout), the metrics module with its listener on a free port |
 | `tests/contracts/` | `contracts/openapi.yaml` lists exactly the routes served, every answer in every state matches it, and its limits and those of `contracts/README.md` are the code's |
 | `tests/flows.test.ts` | A deposit (FL-B) and a withdrawal (FL-C) as payments sees them, against the provider wired by `src/compose.ts`, and what a restart forgets |
 | `tests/logging.test.ts` | A whole deposit and withdrawal leave no key, secret, signature, metadata or full session id in the log, yet the log tells what happened |
+| `tests/chart.test.ts` | The chart's files: the metrics port with its scrape annotations and NetworkPolicy rule, the image pulled by digest |
+
+Two things that no test runs are checked by their text. `tests/web/metrics-wiring.test.ts` reads the metrics lines of
+`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart: it lints and renders just as well
+without the scrape annotations, the port name or the NetworkPolicy rule, and nothing else would notice that
+Prometheus has stopped scraping.
 
 ## Layout (Clean Architecture)
 
@@ -143,7 +181,7 @@ Nothing needs Docker or the network: where HTTP is real, the test starts a recei
 |---|---|---|
 | `src/domain` | Sessions, payouts, events, the signature function, the input rules and the idempotency fingerprint; no I/O | nothing outside the domain (the Node.js standard library for `crypto`) |
 | `src/usecases` | One class per use case, the ports (interfaces) | the domain |
-| `src/adapters` | The bounded in-memory store, the webhook sender (with its fetch port), the sweep and payout timers, the ids and the clock | use cases and domain |
+| `src/adapters` | The bounded in-memory store, the webhook sender (with its fetch port), the sweep and payout timers, the metrics module, the ids and the clock | use cases and domain |
 | `src/web` | Fastify routes, the API key check, the payment page, problem details | use cases and domain |
 | `src/config.ts`, `src/compose.ts`, `src/main.ts` | Validated configuration; the composition root, which builds everything without starting it; the process start | everything |
 | `src/shutdown.ts` | The shutdown sequence; its steps are passed in, so it is tested with fake timers | the logger port |
@@ -158,7 +196,7 @@ and pushes it to Docker Hub. The steps live in the organization's shared workflo
 [`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The Helm deploy to the prod namespace, with its smoke
 test and automatic rollback, is switched off for now (`deploy: false`). The gateway routes only the prefix `/checkout`
 to this service; the API is for the payments pods alone (the NetworkPolicy, once switched on, admits the gateway and
-those pods), and every API call needs the key.
+those pods to the HTTP port, and the monitoring namespace to the metrics port), and every API call needs the key.
 
 `PUBLIC_BASE_URL` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>` from the
 organization variable `PUBLIC_HOST`. A deploy without it stops at start with "PUBLIC_BASE_URL is required", so the Pod

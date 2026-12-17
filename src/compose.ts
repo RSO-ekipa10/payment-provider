@@ -1,5 +1,6 @@
 import type { Logger } from "pino";
 import { MemoryStore } from "./adapters/memory/memory-store.js";
+import { createMetrics } from "./adapters/metrics/metrics.js";
 import { randomIds, systemClock } from "./adapters/system.js";
 import { PeriodicJob, TimerScheduler } from "./adapters/timers.js";
 import { fetchPost } from "./adapters/webhooks/fetch-post.js";
@@ -11,6 +12,7 @@ import { CreatePayout, GetPayout, SettlePayout } from "./usecases/payouts.js";
 import type { Clock, UseCaseDeps } from "./usecases/ports.js";
 import { GetEvent, GetTestMode, SetTestMode } from "./usecases/test-mode.js";
 import { buildApp } from "./web/app.js";
+import { tenantOfRequest } from "./web/auth.js";
 
 // Composition root: settings -> adapters -> use cases -> web application. Nothing else wires things together;
 // main.ts starts what this builds, and the flow tests build the same thing with test settings.
@@ -51,6 +53,9 @@ export function composeProvider(settings: ProviderSettings, parts: ProviderParts
   const expireSessions = new ExpireSessions(deps);
   const sweeper = new PeriodicJob({ name: "expire sessions", everyMs: SWEEP_EVERY_MS, run: () => expireSessions.execute(), logger });
 
+  // The registry is the provider's own; main.ts serves it on the metrics port.
+  const metrics = createMetrics({ tenantOf: tenantOfRequest });
+
   // True from the first SIGTERM on; the readiness probe reads it.
   let draining = false;
   const app = buildApp({
@@ -59,6 +64,7 @@ export function composeProvider(settings: ProviderSettings, parts: ProviderParts
     publicBaseUrl: settings.publicBaseUrl,
     clock,
     health: { isDraining: () => draining },
+    metrics,
     useCases: {
       createCheckoutSession: new CreateCheckoutSession(deps, settings.checkoutTtlMinutes),
       getCheckoutSession: new GetCheckoutSession(deps),
@@ -73,6 +79,7 @@ export function composeProvider(settings: ProviderSettings, parts: ProviderParts
 
   return {
     app,
+    metrics,
     store,
     webhooks,
     scheduler,
