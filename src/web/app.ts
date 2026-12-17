@@ -21,6 +21,8 @@ export interface WebDeps {
   /** The use cases' clock; the payment page counts the time a session has left by it. */
   clock: Clock;
   health: HealthChecks;
+  /** Records the request metrics; left out, the application records none (most tests). */
+  metrics?: { attach(app: FastifyInstance): void };
 }
 
 export interface RegisteredRoute {
@@ -84,6 +86,9 @@ export function buildApp(deps: WebDeps): FastifyInstance {
     if (!reply.hasHeader("cache-control")) reply.header("cache-control", "no-store");
     done(null, payload);
   });
+
+  // One hook for every answer: the 401 of a missing key and the 404 of a path no route matches are counted too.
+  deps.metrics?.attach(app);
 
   registerProblemHandlers(app);
   registerHealthRoutes(app, deps.health);

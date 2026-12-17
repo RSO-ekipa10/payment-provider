@@ -1,3 +1,4 @@
+import { startMetricsServer } from "./adapters/metrics/metrics.js";
 import { composeProvider } from "./compose.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
@@ -24,6 +25,11 @@ async function main(): Promise<void> {
   logger.info({ cap: config.storeCap }, "Everything is kept in memory: a restart forgets every session and payout");
 
   const provider = composeProvider(config, { logger });
+
+  // A listener of its own: the API port, which the gateway routes to, never serves /metrics.
+  const metricsServer = await startMetricsServer(provider.metrics.registry, { port: config.metricsPort });
+  logger.info({ port: metricsServer.port }, "Serving GET /metrics");
+
   await provider.app.listen({ host: "0.0.0.0", port: config.port });
   provider.sweeper.start();
 
@@ -31,8 +37,10 @@ async function main(): Promise<void> {
   const shutdown = createShutdown(
     {
       drain: provider.drain,
+      // The API first: a scrape that comes while it closes still reads the requests that were in flight.
       closeServer: async () => {
         await provider.app.close();
+        await metricsServer.close();
       },
       stopSweeper: () => provider.sweeper.stop(),
       stopPayouts: () => provider.scheduler.stop(),

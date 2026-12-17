@@ -8,6 +8,8 @@ export interface Config {
   appEnv: string;
   isLocal: boolean;
   port: number;
+  /** Where the listener of GET /metrics binds; never the API port. */
+  metricsPort: number;
   logLevel: string;
   /** The one merchant's API key. */
   providerApiKey: string;
@@ -72,6 +74,9 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   if (!LOG_LEVELS.includes(logLevel)) problems.push(`LOG_LEVEL must be one of: ${LOG_LEVELS.join(", ")}`);
 
   const port = integer("PORT", 8080, 1, 65535);
+  const metricsPort = integer("METRICS_PORT", 9464, 1, 65535);
+  // The gateway routes to the API port, so /metrics must not be reachable there; and two listeners need two ports.
+  if (metricsPort === port) problems.push("METRICS_PORT must differ from PORT (the API port never serves /metrics)");
 
   /** An http or https address without query or fragment; one with a login is named too, never shown. */
   const address = (name: string, value: string): string => {
@@ -112,6 +117,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     appEnv,
     isLocal,
     port,
+    metricsPort,
     logLevel,
     providerApiKey,
     webhookSecret,

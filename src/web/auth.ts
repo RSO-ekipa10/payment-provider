@@ -44,3 +44,11 @@ export function apiKeyAuth(apiKey: string): (request: FastifyRequest) => Promise
       }
     });
 }
+
+/**
+ * The tenant label of the request metrics: null for every request. The key stands for the one merchant, not for a
+ * tenant, and a tenantId in a session's metadata is the caller's own word in a body, which never becomes a label.
+ */
+export function tenantOfRequest(): null {
+  return null;
+}

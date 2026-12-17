@@ -10,6 +10,7 @@ import { CreatePayout, GetPayout, SettlePayout } from "../../src/usecases/payout
 import type { Clock, IdGenerator, Logger, Scheduler, UseCaseDeps, WebhookQueue } from "../../src/usecases/ports.js";
 import { GetEvent, GetTestMode, SetTestMode } from "../../src/usecases/test-mode.js";
 import { buildApp } from "../../src/web/app.js";
+import type { WebDeps } from "../../src/web/app.js";
 
 export const API_KEY = "test-api-key-0123456789";
 export const WEBHOOK_SECRET = "test-webhook-secret-0123456789";
@@ -149,8 +150,8 @@ export async function openSession(core: ReturnType<typeof createCore>, key = "ke
   return session;
 }
 
-/** The whole application over the core above, driven with app.inject. */
-export async function createHarness(options: CoreOptions = {}) {
+/** The whole application over the core above, driven with app.inject. It records metrics only when given `metrics`. */
+export async function createHarness(options: CoreOptions & Pick<WebDeps, "metrics"> = {}) {
   const core = createCore(options);
   const draining = { value: false };
   const app: FastifyInstance = buildApp({
@@ -160,6 +161,7 @@ export async function createHarness(options: CoreOptions = {}) {
     publicBaseUrl: PUBLIC_BASE_URL,
     clock: core.clock,
     health: { isDraining: () => draining.value },
+    metrics: options.metrics,
   });
   await app.ready();
 
