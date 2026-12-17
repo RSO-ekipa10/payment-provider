@@ -14,7 +14,14 @@ replicaCount: 1
 service:
   port: 8080
 
-# More Pod annotations; the pipeline adds checksum/app-env, so the Pods restart when the Secret changes.
+# GET /metrics has a port of its own, never service.port, so the gateway cannot route to it. The chart renders it as
+# METRICS_PORT, as the container port "metrics" and into the Pod annotations prometheus.io/scrape, /port and /path,
+# where Prometheus finds its target; the Service does not expose it.
+metrics:
+  port: 9464
+
+# More Pod annotations; the pipeline adds checksum/app-env, so the Pods restart when the Secret changes. The
+# prometheus.io/* ones are the chart's own (from metrics.port) and are refused here.
 podAnnotations: {}
 
 # The secret settings as environment variables: PROVIDER_API_KEY and WEBHOOK_SECRET. The pipeline makes this Secret
@@ -61,8 +68,8 @@ probes:
     periodSeconds: 10
     failureThreshold: 3
 
-# Admits the API gateway (the payment page) and the payments pods (the API) to the HTTP port; needs a network policy
-# engine in the cluster.
+# Admits the API gateway (the payment page) and the payments pods (the API) to the HTTP port, and Prometheus'
+# namespace to the metrics port; needs a network policy engine in the cluster.
 networkPolicy:
   enabled: false
   gatewayNamespaceLabels:
@@ -71,6 +78,9 @@ networkPolicy:
     app.kubernetes.io/name: traefik
   paymentsPodLabels:
     app.kubernetes.io/name: payments
+  # Selected by its kubernetes.io/metadata.name label, which every namespace carries.
+  metrics:
+    namespace: monitoring
 
 # Smoke test of every deploy: asks the readiness endpoint through the Service.
 smokeTest:
