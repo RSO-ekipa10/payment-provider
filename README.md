@@ -168,6 +168,12 @@ Nothing needs Docker or the network: where HTTP is real, the test starts a recei
 | `tests/contracts/` | `contracts/openapi.yaml` lists exactly the routes served, every answer in every state matches it, and its limits and those of `contracts/README.md` are the code's |
 | `tests/flows.test.ts` | A deposit (FL-B) and a withdrawal (FL-C) as payments sees them, against the provider wired by `src/compose.ts`, and what a restart forgets |
 | `tests/logging.test.ts` | A whole deposit and withdrawal leave no key, secret, signature, metadata or full session id in the log, yet the log tells what happened |
+| `tests/chart.test.ts` | The chart's files: the metrics port with its scrape annotations and NetworkPolicy rule, the image pulled by digest |
+
+Two things that no test runs are checked by their text. `tests/web/metrics-wiring.test.ts` reads the metrics lines of
+`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart: it lints and renders just as well
+without the scrape annotations, the port name or the NetworkPolicy rule, and nothing else would notice that
+Prometheus has stopped scraping.
 
 ## Layout (Clean Architecture)
 
