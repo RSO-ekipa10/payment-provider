@@ -347,6 +347,25 @@ describe("answers", () => {
     expectDocumented(noPayout, "POST", "/v1/payouts");
   });
 
+  it("while too many requests are in progress: every route but the probes answers 503, and no key is asked for", async () => {
+    const h = await createHarness({ load: { maxInFlight: 1 } });
+    let finish: () => void = () => undefined;
+    h.useCases.getTestMode.execute = () => new Promise((resolve) => (finish = () => resolve({ declinePayouts: false })));
+    const running = h.api("GET", "/v1/test-mode");
+    await new Promise((resolve) => setImmediate(resolve));
+
+    for (const { method, path } of operations()) {
+      const response = await h.call({ method, url: path.replace("{id}", "some-id") });
+      const probe = path.startsWith("/health/");
+      expect(response.statusCode, `${method} ${path}`).toBe(probe ? 200 : 503);
+      if (!probe) expect(response.json(), `${method} ${path}`).toMatchObject({ code: "overloaded" });
+      expectDocumented(response, method, path);
+    }
+    finish();
+    expect((await running).statusCode).toBe(200);
+    expect((await h.createPayout()).statusCode).toBe(201);
+  });
+
   it("of the probes, also while the service drains", async () => {
     const h = await createHarness();
     for (const path of ["/health/startup", "/health/ready", "/health/live"]) expectDocumented(await h.call({ method: "GET", url: path }), "GET", path);

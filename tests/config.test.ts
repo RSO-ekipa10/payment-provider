@@ -33,6 +33,7 @@ describe("loadConfig", () => {
       publicBaseUrl: "https://chance.example.test",
       checkoutTtlMinutes: 30,
       storeCap: 10_000,
+      load: { maxInFlight: 100, maxEventLoopDelayMs: 500 },
       payoutDelayMs: 2000,
       shutdownDelayMs: 5000,
     });
@@ -99,6 +100,8 @@ describe("loadConfig", () => {
       ["PORT", "70000"],
       ["PORT", "80.5"],
       ["PORT", "abc"],
+      ["MAX_REQUESTS_IN_FLIGHT", "0"],
+      ["MAX_EVENT_LOOP_DELAY_MS", "19"],
       ["SHUTDOWN_DELAY_MS", "-1"],
       ["SHUTDOWN_DELAY_MS", String(MAX_SHUTDOWN_DELAY_MS + 1)],
       ["CHECKOUT_TTL_MINUTES", "0"],

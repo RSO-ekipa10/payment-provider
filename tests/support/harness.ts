@@ -150,8 +150,11 @@ export async function openSession(core: ReturnType<typeof createCore>, key = "ke
   return session;
 }
 
-/** The whole application over the core above, driven with app.inject. It records metrics only when given `metrics`. */
-export async function createHarness(options: CoreOptions & Pick<WebDeps, "metrics"> = {}) {
+/**
+ * The whole application over the core above, driven with app.inject. It records metrics only when given `metrics`, and
+ * takes the default number of requests at a time unless given `load`.
+ */
+export async function createHarness(options: CoreOptions & Pick<WebDeps, "metrics" | "load"> = {}) {
   const core = createCore(options);
   const draining = { value: false };
   const app: FastifyInstance = buildApp({
@@ -162,6 +165,7 @@ export async function createHarness(options: CoreOptions & Pick<WebDeps, "metric
     clock: core.clock,
     health: { isDraining: () => draining.value },
     metrics: options.metrics,
+    load: options.load,
   });
   await app.ready();
 

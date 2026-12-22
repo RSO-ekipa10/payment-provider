@@ -102,6 +102,7 @@ export async function startProvider(options: LiveOptions) {
       checkoutTtlMinutes: 30,
       payoutDelayMs: 20,
       storeCap: 100,
+      load: { maxInFlight: 100, maxEventLoopDelayMs: 500 },
       ...settings,
     },
     { logger, retryBaseDelayMs, ...(clock === undefined ? {} : { clock }), ...(post === undefined ? {} : { post }) },

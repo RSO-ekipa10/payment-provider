@@ -36,6 +36,9 @@ payments, not its flows. In short:
   characters). The payout starts `pending` and settles `PAYOUT_DELAY_MS` later, once: `paid`, or `failed` with
   `failureReason: "declined"` when the test mode declines payouts at that moment. A repeated request never pays twice.
   `PUT /v1/test-mode` switches that mode for every payout still pending; `GET` reads it.
+- `503 overloaded` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
+  than `MAX_EVENT_LOOP_DELAY_MS`. Nothing has happened, so the caller repeats the request. The probes are never refused:
+  a restart forgets everything, and a provider restarted for being busy only gets busier (`src/web/load-shedding.ts`).
 - Every change of a session or payout that the merchant did not make itself becomes a thin webhook to `WEBHOOK_URL`,
   signed `Provider-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`. A failed delivery is retried
   after 1 s, doubling each time, up to 8 attempts, then given up with an error in the log. The events of one session or
@@ -60,6 +63,8 @@ secret ones from the Secret `payment-provider-env`, which the pipeline makes fro
 | `PUBLIC_BASE_URL` | required (`http://localhost:<PORT>` when `local`) | no | Where the buyer's browser reaches the payment pages (through the gateway); every session's `url` starts with it. http or https, no query, no user name or password |
 | `CHECKOUT_TTL_MINUTES` | `30` | no | How long a session stays open (1 to 1440) |
 | `STORE_CAP` | `10000` | no | Sessions, and separately payouts, the in-memory store keeps at most (10 to 1 000 000) |
+| `MAX_REQUESTS_IN_FLIGHT` | `100` | no | Requests in progress at the same time; one more is refused (1 to 10000) |
+| `MAX_EVENT_LOOP_DELAY_MS` | `500` | no | The mean event-loop delay of the last second above which every request but a probe is refused (20 to 10000) |
 | `PAYOUT_DELAY_MS` | `2000` | no | How long a payout stays pending before it settles (0 to 3 600 000) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `local`) | no | Drain delay after SIGTERM, 0 to 15000 (see "Shutdown") |
 

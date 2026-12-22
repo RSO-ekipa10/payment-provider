@@ -41,6 +41,9 @@ env:
   WEBHOOK_URL: http://payments:8080/v1/webhooks/payment-provider
   # Sessions, and separately payouts, the in-memory store keeps at most; 10 000 sessions take about 12 MiB of heap.
   STORE_CAP: "10000"
+  # Above either of these a request is refused with 503 at once; the probes never are.
+  MAX_REQUESTS_IN_FLIGHT: "100"
+  MAX_EVENT_LOOP_DELAY_MS: "500"
   # How long a payout stays pending before it is paid, or failed while the test mode declines payouts.
   PAYOUT_DELAY_MS: "2000"
   # Drain after SIGTERM: readiness answers 503 and the Pod keeps serving this long before it closes. Together with the
