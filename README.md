@@ -37,8 +37,9 @@ payments, not its flows. In short:
   `failureReason: "declined"` when the test mode declines payouts at that moment. A repeated request never pays twice.
   `PUT /v1/test-mode` switches that mode for every payout still pending; `GET` reads it.
 - `503 overloaded` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
-  than `MAX_EVENT_LOOP_DELAY_MS`. Nothing has happened, so the caller repeats the request. The probes are never refused:
-  a restart forgets everything, and a provider restarted for being busy only gets busier (`src/web/load-shedding.ts`).
+  than `MAX_EVENT_LOOP_DELAY_MS`. Nothing has happened, so the caller repeats the request. A request counts from the
+  moment its body has arrived, so a client that never sends one holds no place. The probes are never refused: a restart
+  forgets everything, and a provider restarted for being busy only gets busier (`src/web/load-shedding.ts`).
 - Every change of a session or payout that the merchant did not make itself becomes a thin webhook to `WEBHOOK_URL`,
   signed `Provider-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`. A failed delivery is retried
   after up to 1 s, doubling each time, up to 8 attempts, then given up with an error in the log. Each wait is shortened

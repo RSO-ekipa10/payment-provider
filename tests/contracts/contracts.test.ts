@@ -351,9 +351,11 @@ describe("answers", () => {
   it("while too many requests are in progress: every route but the probes answers 503, and no key is asked for", async () => {
     const h = await createHarness({ load: { maxInFlight: 1 } });
     let finish: () => void = () => undefined;
-    h.useCases.getTestMode.execute = () => new Promise((resolve) => (finish = () => resolve({ declinePayouts: false })));
-    const running = h.api("GET", "/v1/test-mode");
-    await new Promise((resolve) => setImmediate(resolve));
+    let running: ReturnType<typeof h.api> | undefined;
+    await new Promise<void>((begun) => {
+      h.useCases.getTestMode.execute = () => (begun(), new Promise((resolve) => (finish = () => resolve({ declinePayouts: false }))));
+      running = h.api("GET", "/v1/test-mode");
+    });
 
     for (const { method, path } of operations()) {
       const response = await h.call({ method, url: path.replace("{id}", "some-id") });
@@ -363,7 +365,7 @@ describe("answers", () => {
       expectDocumented(response, method, path);
     }
     finish();
-    expect((await running).statusCode).toBe(200);
+    expect((await running)?.statusCode).toBe(200);
     expect((await h.createPayout()).statusCode).toBe(201);
   });
 

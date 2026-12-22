@@ -150,9 +150,12 @@ export async function openSession(core: ReturnType<typeof createCore>, key = "ke
   return session;
 }
 
+/** For the tests of anything else: on a busy machine the test itself makes the event loop lag. */
+export const NEVER_BUSY = { maxEventLoopDelayMs: Number.POSITIVE_INFINITY };
+
 /**
  * The whole application over the core above, driven with app.inject. It records metrics only when given `metrics`, and
- * takes the default number of requests at a time unless given `load`.
+ * takes the default number of requests at a time unless given `load`; it never refuses one for a lagging event loop.
  */
 export async function createHarness(options: CoreOptions & Pick<WebDeps, "metrics" | "load"> = {}) {
   const core = createCore(options);
@@ -165,7 +168,7 @@ export async function createHarness(options: CoreOptions & Pick<WebDeps, "metric
     clock: core.clock,
     health: { isDraining: () => draining.value },
     metrics: options.metrics,
-    load: options.load,
+    load: { ...NEVER_BUSY, ...options.load },
   });
   await app.ready();
 
