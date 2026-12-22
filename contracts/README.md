@@ -145,8 +145,9 @@ export function verifySignature(secret: string, header: string, rawBody: string,
 |---|---|
 | Success | Any `2xx`. Answer fast (the provider waits 5 seconds): store the event id first, do the work after. |
 | Failure | Any other status, a network error or a timeout. Redirects are not followed and count as failures. |
-| Retries | **8 attempts** at most. The wait after the first failure is 1 s and doubles each time: 1, 2, 4, 8, 16, 32 and 64 seconds, about 2 minutes together. After the last failed attempt the event is **given up** with an error in the log and never sent again. |
+| Retries | **8 attempts** at most. The longest wait after the first failure is 1 s and doubles each time: 1, 2, 4, 8, 16, 32 and 64 seconds. Each is shortened by up to half at random, so together they last 1 to 2 minutes. A `Retry-After` in your answer is not read. After the last failed attempt the event is **given up** with an error in the log and never sent again. |
 | Order | The events of one session or payout arrive one after the other, in the order they were made. Events of different objects may arrive in any order. |
+| At once | At most 5 events are posted at the same time (`WEBHOOK_CONCURRENCY`); the others wait for their turn. |
 | Duplicates | Delivery is at least once: deduplicate by `id`, stored in the transaction of your change. |
 | Lost events | A restart drops the events waiting for a retry. Settle pending deposits and withdrawals by reading the objects (`GET`), not by waiting for events alone. |
 | Troubleshooting | `GET /v1/events/{id}` shows the event with `delivery: {status, attempts, lastStatus, lastError, lastAttemptAt, nextAttemptAt}`. |

@@ -98,6 +98,7 @@ export async function startProvider(options: LiveOptions) {
     {
       providerApiKey: API_KEY,
       webhookSecret: WEBHOOK_SECRET,
+      webhookConcurrency: 5,
       publicBaseUrl: PUBLIC_BASE_URL,
       checkoutTtlMinutes: 30,
       payoutDelayMs: 20,

@@ -411,9 +411,10 @@ webhooks:
         declined, the session expired, the payout was paid or failed. The body is the thin event below, sent byte
         for byte as it was signed (`Provider-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`).
         A status other than 2xx, a network error or no answer within 5 seconds counts as a failure, which is
-        retried with exponential backoff (1 s, doubling each time) up to 8 attempts in all; after that the event
-        is given up. The events of one object go out one at a time, in the order they were made. Delivery is at
-        least once, so deduplicate by the event `id`. Redirects are not followed.
+        retried with exponential backoff (up to 1 s, doubling each time, each wait shortened by up to half at random)
+        up to 8 attempts in all; after that the event is given up. The events of one object go out one at a time, in
+        the order they were made, and only a few events of different objects at once. Delivery is at least once, so
+        deduplicate by the event `id`. Redirects are not followed.
       security: []
       parameters:
         - name: Provider-Signature

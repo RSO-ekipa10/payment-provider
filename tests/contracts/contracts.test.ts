@@ -1,6 +1,6 @@
 import type { LightMyRequestResponse } from "fastify";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_BASE_DELAY_MS, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT_MS } from "../../src/adapters/webhooks/webhook-sender.js";
+import { DEFAULT_BASE_DELAY_MS, DEFAULT_CONCURRENCY, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT_MS } from "../../src/adapters/webhooks/webhook-sender.js";
 import { EVENT_TYPES, eventBody } from "../../src/domain/event.js";
 import {
   CURRENCIES,
@@ -151,6 +151,7 @@ describe("contracts/README.md", () => {
     expect(guide).toContain(`**${DEFAULT_MAX_ATTEMPTS} attempts**`);
     expect(guide).toContain(`${waits.slice(0, -1).join(", ")} and ${waits.at(-1)} seconds`);
     expect(guide).toContain(`the provider waits ${DEFAULT_TIMEOUT_MS / 1000} seconds`);
+    expect(guide).toContain(`At most ${DEFAULT_CONCURRENCY} events are posted at the same time`);
     expect(guide).toContain("Provider-Signature: t=<unix seconds>,v1=<hex>");
     for (const type of EVENT_TYPES) expect(guide, type).toContain(type);
   });

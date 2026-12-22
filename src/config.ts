@@ -19,6 +19,8 @@ export interface Config {
   usesLocalSecrets: boolean;
   /** Where the events are posted. */
   webhookUrl: string;
+  /** How many events are posted at the same time. */
+  webhookConcurrency: number;
   /** Where browsers reach the payment pages, without a trailing slash; every session's "url" starts with it. */
   publicBaseUrl: string;
   checkoutTtlMinutes: number;
@@ -125,6 +127,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     webhookSecret,
     usesLocalSecrets,
     webhookUrl,
+    webhookConcurrency: integer("WEBHOOK_CONCURRENCY", 5, 1, 100),
     publicBaseUrl,
     checkoutTtlMinutes: integer("CHECKOUT_TTL_MINUTES", 30, 1, 1440),
     payoutDelayMs: integer("PAYOUT_DELAY_MS", 2000, 0, 3_600_000),

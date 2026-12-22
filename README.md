@@ -41,8 +41,10 @@ payments, not its flows. In short:
   a restart forgets everything, and a provider restarted for being busy only gets busier (`src/web/load-shedding.ts`).
 - Every change of a session or payout that the merchant did not make itself becomes a thin webhook to `WEBHOOK_URL`,
   signed `Provider-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`. A failed delivery is retried
-  after 1 s, doubling each time, up to 8 attempts, then given up with an error in the log. The events of one session or
-  payout go out in order. `GET /v1/events/{id}` shows an event and how its delivery is going.
+  after up to 1 s, doubling each time, up to 8 attempts, then given up with an error in the log. Each wait is shortened
+  by up to half at random, so events that failed together do not all come back at once. The events of one session or
+  payout go out in order, and at most `WEBHOOK_CONCURRENCY` events are posted at the same time; a wait for a retry does
+  not count. `GET /v1/events/{id}` shows an event and how its delivery is going.
 
 ## Configuration
 
@@ -60,6 +62,7 @@ secret ones from the Secret `payment-provider-env`, which the pipeline makes fro
 | `PROVIDER_API_KEY` | required (a local value when `local`) | **yes** | The one merchant's API key, at least 16 characters; the payments service sends it as its bearer token |
 | `WEBHOOK_SECRET` | required (a local value when `local`) | **yes** | Signs the webhooks, at least 16 characters; the payments service checks the signature with the same value |
 | `WEBHOOK_URL` | `http://payments:8080/v1/webhooks/payment-provider` | no | Where the events are posted (http or https, no query, no user name or password) |
+| `WEBHOOK_CONCURRENCY` | `5` | no | Events posted at the same time (1 to 100). payments reads the object of each one back and allows itself 10 calls to the provider at once, its users' included; so keep this well below |
 | `PUBLIC_BASE_URL` | required (`http://localhost:<PORT>` when `local`) | no | Where the buyer's browser reaches the payment pages (through the gateway); every session's `url` starts with it. http or https, no query, no user name or password |
 | `CHECKOUT_TTL_MINUTES` | `30` | no | How long a session stays open (1 to 1440) |
 | `STORE_CAP` | `10000` | no | Sessions, and separately payouts, the in-memory store keeps at most (10 to 1 000 000) |
