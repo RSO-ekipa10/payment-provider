@@ -13,10 +13,10 @@ caller.
 
 A real provider's test mode, cut down to what Chance needs:
 
-- **Deposit (FL-B).** payments opens a *checkout session* and gets the `url` of its payment page. The buyer opens the
+- **Deposit.** payments opens a *checkout session* and gets the `url` of its payment page. The buyer opens the
   page and presses **Pay** or **Decline**. The provider then sends `checkout.session.completed` or
   `checkout.session.declined`, or `checkout.session.expired` when nobody pressed anything in time.
-- **Withdrawal (FL-C).** payments sends a *payout*. After a short delay it is `paid`, or `failed` while the test mode
+- **Withdrawal.** payments sends a *payout*. After a short delay it is `paid`, or `failed` while the test mode
   declines payouts. The provider sends `payout.paid` or `payout.failed`.
 - **Failure on demand.** After `PUT /v1/test-mode {"declinePayouts": true}` every payout that settles fails, which shows
   the saga compensating.

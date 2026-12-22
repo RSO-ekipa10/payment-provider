@@ -3,7 +3,7 @@ import { PUBLIC_BASE_URL, payoutBody, sessionBody } from "./support/harness.js";
 import { closeReceivers, startProvider, startReceiver } from "./support/live.js";
 import type { LiveOptions, ReceiverOptions } from "./support/live.js";
 
-// The deposit (FL-B) and the withdrawal (FL-C) as the payments service lives them: the provider wired as in
+// The deposit and the withdrawal as the payments service lives them: the provider wired as in
 // production, its webhooks over HTTP to a receiver that checks every signature.
 
 const running: Array<() => Promise<void>> = [];
@@ -24,7 +24,7 @@ const until = (check: () => unknown) => vi.waitFor(check, { timeout: 5000, inter
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const ID = (prefix: string) => new RegExp(`^${prefix}_[A-Za-z0-9_-]{24}$`);
 
-describe("FL-B: a deposit", () => {
+describe("a deposit", () => {
   it("goes from the checkout session over the buyer's Pay to one signed, thin event, and payments reads the rest back", async () => {
     const { payments, provider } = await setUp();
 
@@ -120,7 +120,7 @@ describe("FL-B: a deposit", () => {
   });
 });
 
-describe("FL-C: a withdrawal", () => {
+describe("a withdrawal", () => {
   it("is paid after the delay, payments hears it, and a repeated request finds the paid payout", async () => {
     const { payments, provider } = await setUp({ payoutDelayMs: 30 });
     const body = payoutBody({ metadata: { withdrawalId: "wd-3" } });
