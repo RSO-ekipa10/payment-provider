@@ -78,7 +78,7 @@ paths:
         '409':
           $ref: '#/components/responses/IdempotencyConflict'
         '503':
-          $ref: '#/components/responses/AtCapacity'
+          $ref: '#/components/responses/Unavailable'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
@@ -106,6 +106,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /v1/payouts:
     post:
@@ -144,7 +146,7 @@ paths:
         '409':
           $ref: '#/components/responses/IdempotencyConflict'
         '503':
-          $ref: '#/components/responses/AtCapacity'
+          $ref: '#/components/responses/Unavailable'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
@@ -171,6 +173,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /v1/test-mode:
     get:
@@ -186,6 +190,8 @@ paths:
                 $ref: '#/components/schemas/TestMode'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '503':
+          $ref: '#/components/responses/Unavailable'
     put:
       tags: [Test mode]
       operationId: setTestMode
@@ -215,6 +221,8 @@ paths:
           $ref: '#/components/responses/PayloadTooLarge'
         '415':
           $ref: '#/components/responses/UnsupportedMediaType'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /v1/events/{id}:
     get:
@@ -241,6 +249,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /checkout/{id}:
     get:
@@ -279,6 +289,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /checkout/{id}/pay:
     post:
       tags: [Payment page]
@@ -314,6 +326,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '503':
+          $ref: '#/components/responses/Unavailable'
   /checkout/{id}/decline:
     post:
       tags: [Payment page]
@@ -349,6 +363,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '503':
+          $ref: '#/components/responses/Unavailable'
 
   /health/startup:
     get:
@@ -395,9 +411,10 @@ webhooks:
         declined, the session expired, the payout was paid or failed. The body is the thin event below, sent byte
         for byte as it was signed (`Provider-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`).
         A status other than 2xx, a network error or no answer within 5 seconds counts as a failure, which is
-        retried with exponential backoff (1 s, doubling each time) up to 8 attempts in all; after that the event
-        is given up. The events of one object go out one at a time, in the order they were made. Delivery is at
-        least once, so deduplicate by the event `id`. Redirects are not followed.
+        retried with exponential backoff (up to 1 s, doubling each time, each wait shortened by up to half at random)
+        up to 8 attempts in all; after that the event is given up. The events of one object go out one at a time, in
+        the order they were made, and only a few events of different objects at once. Delivery is at least once, so
+        deduplicate by the event `id`. Redirects are not followed.
       security: []
       parameters:
         - name: Provider-Signature
@@ -495,10 +512,11 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
-    AtCapacity:
+    Unavailable:
       description: |
-        The provider holds all the sessions (or payouts) it may, and every one of them is still open (or pending), so
-        it has none to drop (code `capacity_exceeded`). Repeat the request after `Retry-After`.
+        Repeat the request after `Retry-After`; nothing has happened. Codes: `overloaded` (any route: too many requests
+        are in progress) and, for the two POSTs that create something, `capacity_exceeded` (the provider holds all the
+        sessions or payouts it may, and every one of them is still open or pending, so it has none to drop).
       headers:
         Retry-After:
           description: Seconds to wait before the request is repeated

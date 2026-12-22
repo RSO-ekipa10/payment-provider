@@ -1,6 +1,6 @@
 import type { LightMyRequestResponse } from "fastify";
 import { describe, expect, it } from "vitest";
-import { DEFAULT_BASE_DELAY_MS, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT_MS } from "../../src/adapters/webhooks/webhook-sender.js";
+import { DEFAULT_BASE_DELAY_MS, DEFAULT_CONCURRENCY, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT_MS } from "../../src/adapters/webhooks/webhook-sender.js";
 import { EVENT_TYPES, eventBody } from "../../src/domain/event.js";
 import {
   CURRENCIES,
@@ -151,6 +151,7 @@ describe("contracts/README.md", () => {
     expect(guide).toContain(`**${DEFAULT_MAX_ATTEMPTS} attempts**`);
     expect(guide).toContain(`${waits.slice(0, -1).join(", ")} and ${waits.at(-1)} seconds`);
     expect(guide).toContain(`the provider waits ${DEFAULT_TIMEOUT_MS / 1000} seconds`);
+    expect(guide).toContain(`At most ${DEFAULT_CONCURRENCY} events are posted at the same time`);
     expect(guide).toContain("Provider-Signature: t=<unix seconds>,v1=<hex>");
     for (const type of EVENT_TYPES) expect(guide, type).toContain(type);
   });
@@ -345,6 +346,27 @@ describe("answers", () => {
     expect([noSession.statusCode, noPayout.statusCode]).toEqual([503, 503]);
     expectDocumented(noSession, "POST", "/v1/checkout-sessions");
     expectDocumented(noPayout, "POST", "/v1/payouts");
+  });
+
+  it("while too many requests are in progress: every route but the probes answers 503, and no key is asked for", async () => {
+    const h = await createHarness({ load: { maxInFlight: 1 } });
+    let finish: () => void = () => undefined;
+    let running: ReturnType<typeof h.api> | undefined;
+    await new Promise<void>((begun) => {
+      h.useCases.getTestMode.execute = () => (begun(), new Promise((resolve) => (finish = () => resolve({ declinePayouts: false }))));
+      running = h.api("GET", "/v1/test-mode");
+    });
+
+    for (const { method, path } of operations()) {
+      const response = await h.call({ method, url: path.replace("{id}", "some-id") });
+      const probe = path.startsWith("/health/");
+      expect(response.statusCode, `${method} ${path}`).toBe(probe ? 200 : 503);
+      if (!probe) expect(response.json(), `${method} ${path}`).toMatchObject({ code: "overloaded" });
+      expectDocumented(response, method, path);
+    }
+    finish();
+    expect((await running)?.statusCode).toBe(200);
+    expect((await h.createPayout()).statusCode).toBe(201);
   });
 
   it("of the probes, also while the service drains", async () => {

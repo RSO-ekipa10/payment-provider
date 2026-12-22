@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { DEFAULT_BASE_DELAY_MS, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT_MS, WebhookSender } from "../../src/adapters/webhooks/webhook-sender.js";
+import { DEFAULT_BASE_DELAY_MS, DEFAULT_CONCURRENCY, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT_MS, WebhookSender } from "../../src/adapters/webhooks/webhook-sender.js";
 import type { PostRequest, WebhookSenderOptions } from "../../src/adapters/webhooks/webhook-sender.js";
 import { eventBody, newEvent } from "../../src/domain/event.js";
 import type { Delivery, EventType } from "../../src/domain/event.js";
@@ -12,7 +12,7 @@ let eventCount = 0;
 const event = (objectId = "cs_1", type: EventType = "checkout.session.completed") =>
   newEvent(type, objectId, { id: `evt_${String((eventCount += 1)).padStart(24, "0")}`, now: new Date("2026-11-01T10:00:00.000Z") });
 
-/** A sender whose POST answers with the statuses given, one per call (the last one for every call after). */
+/** A sender whose POST answers with the statuses given, one per call (the last one for every call after); its waits are not shortened. */
 function sender(answers: Array<number | Error>, options: Partial<WebhookSenderOptions> = {}) {
   const clock = new TestClock();
   const logger = new RecordingLogger();
@@ -23,8 +23,28 @@ function sender(answers: Array<number | Error>, options: Partial<WebhookSenderOp
     const answer = answers[Math.min(posts.length - 1, answers.length - 1)];
     return answer instanceof Error ? Promise.reject(answer) : Promise.resolve({ status: answer ?? 204 });
   });
-  const webhooks = new WebhookSender({ url: URL, secret: WEBHOOK_SECRET, post, clock, logger, report: (id, delivery) => reports.push([id, delivery]), ...options });
+  const webhooks = new WebhookSender({ url: URL, secret: WEBHOOK_SECRET, post, clock, logger, report: (id, delivery) => reports.push([id, delivery]), random: () => 1, ...options });
   return { webhooks, clock, logger, posts, reports, post };
+}
+
+/** A sender whose POSTs stay open until the test answers them, in any order. */
+function openSender(options: Partial<WebhookSenderOptions> = {}) {
+  const open: Array<{ id: string; signedAt: number; answer: (status: number) => Promise<void> }> = [];
+  const parts = sender([], {
+    post: ({ body, headers }) =>
+      new Promise((resolve) => {
+        open.push({
+          id: (JSON.parse(body) as { id: string }).id,
+          signedAt: Number(/^t=(\d+),/.exec(headers[SIGNATURE_HEADER] ?? "")?.[1]),
+          answer: async (status) => {
+            resolve({ status });
+            await vi.advanceTimersByTimeAsync(0);
+          },
+        });
+      }),
+    ...options,
+  });
+  return { ...parts, open };
 }
 
 const finalReport = (reports: Array<[string, Delivery]>, id: string) => reports.filter(([eventId]) => eventId === id).at(-1)?.[1];
@@ -38,8 +58,8 @@ afterEach(() => {
 });
 
 describe("WebhookSender", () => {
-  it("has the documented defaults: 8 attempts, 1 second before the first retry, 5 seconds per attempt", () => {
-    expect([DEFAULT_MAX_ATTEMPTS, DEFAULT_BASE_DELAY_MS, DEFAULT_TIMEOUT_MS]).toEqual([8, 1000, 5000]);
+  it("has the documented defaults: 8 attempts, 1 second before the first retry, 5 seconds per attempt, 5 attempts at once", () => {
+    expect([DEFAULT_MAX_ATTEMPTS, DEFAULT_BASE_DELAY_MS, DEFAULT_TIMEOUT_MS, DEFAULT_CONCURRENCY]).toEqual([8, 1000, 5000, 5]);
   });
 
   it("posts the event's exact body with a signature a receiver accepts, and reports it delivered", async () => {
@@ -109,6 +129,98 @@ describe("WebhookSender", () => {
     expect(waits).toEqual([1000, 2000, 4000, 8000, 16_000, 32_000, 64_000]);
     expect(finalReport(reports, sent.id)).toMatchObject({ status: "failed", attempts: 8, lastStatus: 503, nextAttemptAt: null });
     expect(logger.lines.at(-1)).toMatchObject({ level: "error", fields: { eventId: sent.id, attempts: 8, lastStatus: 503 } });
+    expect(webhooks.pending()).toBe(0);
+  });
+
+  it("shortens each wait by up to half at random, and reports the wait it really makes", async () => {
+    const randoms = [0, 0.5, 1];
+    const { webhooks, posts, reports, logger, clock } = sender([503, 503, 503, 204], { random: () => randoms.shift() ?? 1 });
+    const sent = event();
+    webhooks.enqueue(sent);
+    await vi.advanceTimersByTimeAsync(0);
+
+    expect(finalReport(reports, sent.id)?.nextAttemptAt).toEqual(new Date(clock.now().getTime() + 500));
+    await vi.advanceTimersByTimeAsync(499);
+    expect(posts).toHaveLength(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(posts).toHaveLength(2);
+
+    await vi.runAllTimersAsync();
+    const waits = logger.lines.filter((line) => line.level === "warn").map((line) => (line.fields as { retryInMs: number }).retryInMs);
+    expect(waits).toEqual([500, 1500, 4000]);
+  });
+
+  it("spreads events that failed together, without being told how", async () => {
+    const { clock, logger } = sender([]);
+    const webhooks = new WebhookSender({ url: URL, secret: WEBHOOK_SECRET, post: () => Promise.resolve({ status: 503 }), clock, logger, report: () => undefined, maxAttempts: 2 });
+    for (let n = 1; n <= 20; n += 1) webhooks.enqueue(event(`cs_${n}`));
+    await vi.runAllTimersAsync();
+
+    const waits = logger.lines.filter((line) => line.level === "warn").map((line) => (line.fields as { retryInMs: number }).retryInMs);
+    expect(waits).toHaveLength(20);
+    expect(Math.min(...waits)).toBeGreaterThanOrEqual(500);
+    expect(Math.max(...waits)).toBeLessThanOrEqual(1000);
+    expect(new Set(waits).size).toBeGreaterThan(1);
+  });
+
+  it("posts at most `concurrency` events at once; the others go in turn as places come free", async () => {
+    const { webhooks, open, reports } = openSender({ concurrency: 2 });
+    const events = ["cs_a", "cs_b", "cs_c", "cs_d"].map((objectId) => event(objectId));
+    const ids = events.map((sent) => sent.id);
+    for (const sent of events) webhooks.enqueue(sent);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open.map((post) => post.id)).toEqual(ids.slice(0, 2));
+
+    await open[1]?.answer(204);
+    expect(open.map((post) => post.id)).toEqual(ids.slice(0, 3));
+    await open[0]?.answer(204);
+    expect(open.map((post) => post.id)).toEqual(ids);
+
+    await open[2]?.answer(204);
+    await open[3]?.answer(204);
+    expect(ids.map((id) => finalReport(reports, id)?.status)).toEqual(["delivered", "delivered", "delivered", "delivered"]);
+    // Every place came back: two more go out at once.
+    webhooks.enqueue(event("cs_e"));
+    webhooks.enqueue(event("cs_f"));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(open).toHaveLength(6);
+  });
+
+  it("holds no place while it waits for a retry", async () => {
+    const { webhooks, posts } = sender([503, 204], { concurrency: 1 });
+    const failing = event("cs_a");
+    const other = event("cs_b");
+    webhooks.enqueue(failing);
+    webhooks.enqueue(other);
+
+    await vi.advanceTimersByTimeAsync(0);
+    expect(posts.map((post) => JSON.parse(post.body).id)).toEqual([failing.id, other.id]);
+  });
+
+  it("signs an event with the time it goes out, not the time it began to wait for its turn", async () => {
+    const { webhooks, open, clock } = openSender({ concurrency: 1 });
+    webhooks.enqueue(event("cs_a"));
+    webhooks.enqueue(event("cs_b"));
+    await vi.advanceTimersByTimeAsync(0);
+
+    clock.advanceMs(400_000);
+    await open[0]?.answer(204);
+    expect(open.map((post) => post.signedAt)).toEqual([clock.now().getTime() / 1000 - 400, clock.now().getTime() / 1000]);
+  });
+
+  it("drops the events that wait for their turn when it stops", async () => {
+    const { webhooks, open, logger } = openSender({ concurrency: 1 });
+    const waiting = [event("cs_b"), event("cs_c")];
+    for (const sent of [event("cs_a"), ...waiting]) webhooks.enqueue(sent);
+    await vi.advanceTimersByTimeAsync(0);
+
+    const stopping = webhooks.stop();
+    await open[0]?.answer(204);
+    await stopping;
+
+    expect(open).toHaveLength(1);
+    const dropped = logger.lines.filter((line) => line.message === "A webhook was not delivered: the service is stopping");
+    expect(dropped.map((line) => line.fields)).toEqual(waiting.map(({ id, type }) => ({ eventId: id, type, attempts: 0 })));
     expect(webhooks.pending()).toBe(0);
   });
 

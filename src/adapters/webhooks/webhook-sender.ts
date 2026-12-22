@@ -24,15 +24,21 @@ export interface WebhookSenderOptions {
   report: (eventId: string, delivery: Delivery) => void;
   /** Attempts in all, the first one included. */
   maxAttempts?: number;
-  /** The wait after the first failure; each further wait is twice the one before. */
+  /** The longest wait after the first failure; it doubles with each further one. */
   baseDelayMs?: number;
   /** The limit of one attempt. */
   timeoutMs?: number;
+  /** How many attempts may be under way at once; a wait for a retry is none. */
+  concurrency?: number;
+  /** From 0 to 1; shortens the waits. */
+  random?: () => number;
 }
 
 export const DEFAULT_MAX_ATTEMPTS = 8;
 export const DEFAULT_BASE_DELAY_MS = 1000;
 export const DEFAULT_TIMEOUT_MS = 5000;
+/** payments reads the object of every event back, with at most 10 calls at once; half of them are left to its users. */
+export const DEFAULT_CONCURRENCY = 5;
 
 /** Why an attempt got no answer, as a short name; never the message, which may hold the address. */
 function failureName(error: unknown): string {
@@ -45,15 +51,22 @@ const isSuccess = (status: number | null): boolean => status !== null && status 
 
 /**
  * Delivers the events in the background. A status other than 2xx, a network error or a timeout is retried after 1 s,
- * 2 s, 4 s and so on, up to `maxAttempts` attempts; then the event is given up with an error in the log. Each attempt
- * is signed with its own time, so a late retry is not taken for a replay. The events of one object (a session or a
- * payout) go out one after the other in the order they came: the next waits until the one before is delivered or
- * given up. Events of different objects never wait for each other. All of it lives in memory; a restart drops it.
+ * 2 s, 4 s and so on, up to `maxAttempts` attempts; then the event is given up with an error in the log. Each wait is
+ * shortened by up to half at random, so events that failed together do not come back together. Each attempt is signed
+ * with its own time, so a late retry is not taken for a replay. The events of one object (a session or a payout) go out
+ * one after the other in the order they came: the next waits until the one before is delivered or given up. Events of
+ * different objects wait for each other only while `concurrency` attempts are under way: one sweep can expire thousands
+ * of sessions, and the receiver refuses what is too much for it. All of it lives in memory; a restart drops it.
  */
 export class WebhookSender implements WebhookQueue {
   private readonly maxAttempts: number;
   private readonly baseDelayMs: number;
   private readonly timeoutMs: number;
+  private readonly concurrency: number;
+  private readonly random: () => number;
+  /** Attempts under way, and those that wait for one of them to end. */
+  private underWay = 0;
+  private readonly turns: Array<() => void> = [];
   /** Per object, the end of its line of deliveries. */
   private readonly lines = new Map<string, Promise<void>>();
   /** The wake-up of every retry that is waiting. */
@@ -64,6 +77,8 @@ export class WebhookSender implements WebhookQueue {
     this.maxAttempts = options.maxAttempts ?? DEFAULT_MAX_ATTEMPTS;
     this.baseDelayMs = options.baseDelayMs ?? DEFAULT_BASE_DELAY_MS;
     this.timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS;
+    this.concurrency = options.concurrency ?? DEFAULT_CONCURRENCY;
+    this.random = options.random ?? Math.random;
   }
 
   enqueue(event: ProviderEvent): void {
@@ -117,14 +132,29 @@ export class WebhookSender implements WebhookQueue {
     this.options.logger.warn({ eventId: event.id, type: event.type, attempts }, "A webhook was not delivered: the service is stopping");
   }
 
-  private async attempt(body: string, at: Date): Promise<{ status: number | null; failure: string | null }> {
-    const { url, secret, post } = this.options;
-    const headers = { "content-type": "application/json", [SIGNATURE_HEADER]: signatureHeader(secret, Math.floor(at.getTime() / 1000), body) };
+  /** Runs `work` as soon as fewer than `concurrency` others run; those that wait go in the order they came. */
+  private async inTurn<T>(work: () => Promise<T> | T): Promise<T> {
+    if (this.underWay < this.concurrency) this.underWay += 1;
+    else await new Promise<void>((resolve) => this.turns.push(resolve));
+    try {
+      return await work();
+    } finally {
+      // The place goes straight to the next one, so nobody who comes in between can take it.
+      const next = this.turns.shift();
+      if (next === undefined) this.underWay -= 1;
+      else next();
+    }
+  }
+
+  private async attempt(body: string): Promise<{ startedAt: Date; status: number | null; failure: string | null }> {
+    const { url, secret, post, clock } = this.options;
+    const startedAt = clock.now();
+    const headers = { "content-type": "application/json", [SIGNATURE_HEADER]: signatureHeader(secret, Math.floor(startedAt.getTime() / 1000), body) };
     try {
       const { status } = await post({ url, headers, body, timeoutMs: this.timeoutMs });
-      return { status, failure: null };
+      return { startedAt, status, failure: null };
     } catch (error) {
-      return { status: null, failure: failureName(error) };
+      return { startedAt, status: null, failure: failureName(error) };
     }
   }
 
@@ -135,9 +165,10 @@ export class WebhookSender implements WebhookQueue {
     const about = { eventId: event.id, type: event.type };
     let delivery = initialDelivery();
     for (let attempt = 1; attempt <= this.maxAttempts; attempt += 1) {
-      if (this.stopped) return this.notSent(event, delivery.attempts);
-      const startedAt = clock.now();
-      const { status, failure } = await this.attempt(body, startedAt);
+      // stop() may come while this waits for its turn, and the signature needs the time it really goes out.
+      const made = await this.inTurn(() => (this.stopped ? null : this.attempt(body)));
+      if (made === null) return this.notSent(event, delivery.attempts);
+      const { startedAt, status, failure } = made;
       delivery = { ...delivery, attempts: attempt, lastStatus: status, lastError: failure, lastAttemptAt: startedAt, nextAttemptAt: null };
 
       if (isSuccess(status)) {
@@ -153,7 +184,7 @@ export class WebhookSender implements WebhookQueue {
       // stop() may have come during the attempt and has woken the waits there were; one started now would hold it up
       // for up to a minute, past the hard exit of the shutdown.
       if (this.stopped) return this.notSent(event, attempt);
-      const waitMs = this.baseDelayMs * 2 ** (attempt - 1);
+      const waitMs = Math.round(this.baseDelayMs * 2 ** (attempt - 1) * (0.5 + this.random() / 2));
       report(event.id, { ...delivery, status: "pending", nextAttemptAt: new Date(clock.now().getTime() + waitMs) });
       logger.warn({ ...about, attempt, lastStatus: status, failure, retryInMs: waitMs }, "A webhook attempt failed and will be repeated");
       await this.wait(waitMs);

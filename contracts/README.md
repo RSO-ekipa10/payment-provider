@@ -32,7 +32,7 @@ A real provider's test mode, cut down to what Chance needs:
 | Return URLs | `successUrl` and `cancelUrl`: http or https, printable ASCII, no user name. Pay sends the browser to `successUrl`, Decline to `cancelUrl`, both with `303`, and neither URL is changed. **payments passes only its own fixed return URLs, never one that came from a user**: the provider redirects the buyer's browser there, so a URL from a request would make an open redirect. |
 | Errors | `application/problem+json` (RFC 9457) with `type`, `title`, `status`, `detail`, `instance`, `code`, and for `400` also `errors: [{field, message}]`. Problems too: `413` for a JSON body over 16 KiB, `415` for a body without `Content-Type: application/json`, `400` for an id over 64 characters (on every route with an `{id}`, the payment page's three included: they answer a problem for it, not HTML) and `414` for a path segment over 100 characters. The payment page answers HTML only for an unknown id (`404`) and a session that is no longer open (`409`). |
 | Timeouts | Every route answers within milliseconds: nothing slow happens while a request waits. Use a short timeout and retry with the same `Idempotency-Key`. |
-| `503` | `capacity_exceeded` with `Retry-After: 60`: the provider holds all the sessions (or payouts) it may and every one is still open or pending. A real outage looks different: a refused connection, or a `503` from the gateway. |
+| `503` | Always with `Retry-After`, and nothing has happened. `overloaded` (2 seconds): too many requests are in progress; any route but the probes, the payment page included. `capacity_exceeded` (60 seconds): the provider holds all the sessions (or payouts) it may and every one is still open or pending. A real outage looks different: a refused connection, or a `503` from the gateway. |
 
 ### Session states
 
@@ -145,8 +145,9 @@ export function verifySignature(secret: string, header: string, rawBody: string,
 |---|---|
 | Success | Any `2xx`. Answer fast (the provider waits 5 seconds): store the event id first, do the work after. |
 | Failure | Any other status, a network error or a timeout. Redirects are not followed and count as failures. |
-| Retries | **8 attempts** at most. The wait after the first failure is 1 s and doubles each time: 1, 2, 4, 8, 16, 32 and 64 seconds, about 2 minutes together. After the last failed attempt the event is **given up** with an error in the log and never sent again. |
+| Retries | **8 attempts** at most. The longest wait after the first failure is 1 s and doubles each time: 1, 2, 4, 8, 16, 32 and 64 seconds. Each is shortened by up to half at random, so together they last 1 to 2 minutes. A `Retry-After` in your answer is not read. After the last failed attempt the event is **given up** with an error in the log and never sent again. |
 | Order | The events of one session or payout arrive one after the other, in the order they were made. Events of different objects may arrive in any order. |
+| At once | At most 5 events are posted at the same time (`WEBHOOK_CONCURRENCY`); the others wait for their turn. |
 | Duplicates | Delivery is at least once: deduplicate by `id`, stored in the transaction of your change. |
 | Lost events | A restart drops the events waiting for a retry. Settle pending deposits and withdrawals by reading the objects (`GET`), not by waiting for events alone. |
 | Troubleshooting | `GET /v1/events/{id}` shows the event with `delivery: {status, attempts, lastStatus, lastError, lastAttemptAt, nextAttemptAt}`. |

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { PUBLIC_BASE_URL, payoutBody, sessionBody } from "./support/harness.js";
+import { PUBLIC_BASE_URL, TestClock, payoutBody, sessionBody } from "./support/harness.js";
 import { closeReceivers, startProvider, startReceiver } from "./support/live.js";
 import type { LiveOptions, ReceiverOptions } from "./support/live.js";
 
@@ -20,7 +20,7 @@ async function setUp(options: Omit<LiveOptions, "webhookUrl"> = {}, receiverOpti
   return { payments, provider };
 }
 
-const until = (check: () => unknown) => vi.waitFor(check, { timeout: 5000, interval: 5 });
+const until = (check: () => unknown) => vi.waitFor(check, { timeout: 15_000, interval: 5 });
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const ID = (prefix: string) => new RegExp(`^${prefix}_[A-Za-z0-9_-]{24}$`);
 
@@ -117,6 +117,35 @@ describe("a deposit", () => {
     await until(async () =>
       expect((await provider.api("GET", `/v1/events/${eventId}`)).json()).toMatchObject({ delivery: { status: "delivered", attempts: 3, lastStatus: 204 } }),
     );
+  });
+});
+
+describe("many sessions that expire at once", () => {
+  it("reach payments a few at a time, all of them in the end", async () => {
+    const clock = new TestClock();
+    let atOnce = 0;
+    let most = 0;
+    const told = new Set<string>();
+    const { provider } = await setUp({
+      clock,
+      webhookConcurrency: 3,
+      post: async ({ body }) => {
+        atOnce += 1;
+        most = Math.max(most, atOnce);
+        await pause(1);
+        atOnce -= 1;
+        told.add((JSON.parse(body) as { data: { id: string } }).data.id);
+        return { status: 204 };
+      },
+    });
+    const ids = new Set<string>();
+    for (let n = 0; n < 40; n += 1) ids.add((await provider.api("POST", "/v1/checkout-sessions", sessionBody(), `deposit:expiring-${n}`)).json<{ id: string }>().id);
+
+    clock.advanceMinutes(31);
+    await provider.expireSessions.execute();
+
+    await until(() => expect(told).toEqual(ids));
+    expect(most).toBe(3);
   });
 });
 

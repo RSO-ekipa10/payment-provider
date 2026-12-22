@@ -30,9 +30,11 @@ describe("loadConfig", () => {
       webhookSecret: "prod-webhook-secret-0123456789",
       usesLocalSecrets: false,
       webhookUrl: "http://payments:8080/v1/webhooks/payment-provider",
+      webhookConcurrency: 5,
       publicBaseUrl: "https://chance.example.test",
       checkoutTtlMinutes: 30,
       storeCap: 10_000,
+      load: { maxInFlight: 100, maxEventLoopDelayMs: 500 },
       payoutDelayMs: 2000,
       shutdownDelayMs: 5000,
     });
@@ -92,13 +94,17 @@ describe("loadConfig", () => {
   });
 
   it("reads the numbers and rejects what is out of range or not a whole number", () => {
-    const config = loadConfig(production({ PORT: "9090", SHUTDOWN_DELAY_MS: "1000", LOG_LEVEL: "debug", CHECKOUT_TTL_MINUTES: "5", STORE_CAP: "50", PAYOUT_DELAY_MS: "0" }));
-    expect(config).toMatchObject({ port: 9090, shutdownDelayMs: 1000, logLevel: "debug", checkoutTtlMinutes: 5, storeCap: 50, payoutDelayMs: 0 });
+    const config = loadConfig(production({ PORT: "9090", SHUTDOWN_DELAY_MS: "1000", LOG_LEVEL: "debug", CHECKOUT_TTL_MINUTES: "5", STORE_CAP: "50", PAYOUT_DELAY_MS: "0", WEBHOOK_CONCURRENCY: "2" }));
+    expect(config).toMatchObject({ port: 9090, shutdownDelayMs: 1000, logLevel: "debug", checkoutTtlMinutes: 5, storeCap: 50, payoutDelayMs: 0, webhookConcurrency: 2 });
     const refused = [
       ["PORT", "0"],
       ["PORT", "70000"],
       ["PORT", "80.5"],
       ["PORT", "abc"],
+      ["WEBHOOK_CONCURRENCY", "0"],
+      ["WEBHOOK_CONCURRENCY", "101"],
+      ["MAX_REQUESTS_IN_FLIGHT", "0"],
+      ["MAX_EVENT_LOOP_DELAY_MS", "19"],
       ["SHUTDOWN_DELAY_MS", "-1"],
       ["SHUTDOWN_DELAY_MS", String(MAX_SHUTDOWN_DELAY_MS + 1)],
       ["CHECKOUT_TTL_MINUTES", "0"],

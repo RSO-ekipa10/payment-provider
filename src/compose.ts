@@ -22,7 +22,7 @@ export const SWEEP_EVERY_MS = 60_000;
 
 export type ProviderSettings = Pick<
   Config,
-  "providerApiKey" | "webhookSecret" | "webhookUrl" | "publicBaseUrl" | "checkoutTtlMinutes" | "payoutDelayMs" | "storeCap"
+  "providerApiKey" | "webhookSecret" | "webhookUrl" | "webhookConcurrency" | "publicBaseUrl" | "checkoutTtlMinutes" | "payoutDelayMs" | "storeCap" | "load"
 >;
 
 export interface ProviderParts {
@@ -41,6 +41,7 @@ export function composeProvider(settings: ProviderSettings, parts: ProviderParts
   const webhooks = new WebhookSender({
     url: settings.webhookUrl,
     secret: settings.webhookSecret,
+    concurrency: settings.webhookConcurrency,
     post: parts.post ?? fetchPost,
     clock,
     logger,
@@ -65,6 +66,7 @@ export function composeProvider(settings: ProviderSettings, parts: ProviderParts
     clock,
     health: { isDraining: () => draining },
     metrics,
+    load: settings.load,
     useCases: {
       createCheckoutSession: new CreateCheckoutSession(deps, settings.checkoutTtlMinutes),
       getCheckoutSession: new GetCheckoutSession(deps),

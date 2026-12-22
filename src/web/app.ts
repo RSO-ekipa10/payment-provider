@@ -5,6 +5,8 @@ import type { Logger as PinoLogger } from "pino";
 import type { Clock } from "../usecases/ports.js";
 import { apiKeyAuth, isApiRequest } from "./auth.js";
 import type { UseCases } from "./context.js";
+import { registerLoadShedding } from "./load-shedding.js";
+import type { LoadLimits } from "./load-shedding.js";
 import { frameworkErrorHandler, registerProblemHandlers } from "./problems.js";
 import { registerApiRoutes } from "./routes/api.js";
 import { registerCheckoutRoutes } from "./routes/checkout.js";
@@ -23,6 +25,8 @@ export interface WebDeps {
   health: HealthChecks;
   /** Records the request metrics; left out, the application records none (most tests). */
   metrics?: { attach(app: FastifyInstance): void };
+  /** When to refuse requests at the door. */
+  load?: LoadLimits;
 }
 
 export interface RegisteredRoute {
@@ -72,6 +76,9 @@ export function buildApp(deps: WebDeps): FastifyInstance {
     request.log = reply.log = request.log.child({ correlationId: request.correlationId });
     done();
   });
+
+  // Before the key check: a refusal has to cost less than what it protects.
+  registerLoadShedding(app, deps.load);
 
   // The key guards all of /v1, a path without a route too (401 without the key, 404 with it). The body is read only
   // after this hook, so a stranger gets the 401 whatever it sends.

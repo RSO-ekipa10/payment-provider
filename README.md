@@ -36,10 +36,16 @@ payments, not its flows. In short:
   characters). The payout starts `pending` and settles `PAYOUT_DELAY_MS` later, once: `paid`, or `failed` with
   `failureReason: "declined"` when the test mode declines payouts at that moment. A repeated request never pays twice.
   `PUT /v1/test-mode` switches that mode for every payout still pending; `GET` reads it.
+- `503 overloaded` with `Retry-After: 2`: `MAX_REQUESTS_IN_FLIGHT` requests are in progress, or the event loop lags more
+  than `MAX_EVENT_LOOP_DELAY_MS`. Nothing has happened, so the caller repeats the request. A request counts from the
+  moment its body has arrived, so a client that never sends one holds no place. The probes are never refused: a restart
+  forgets everything, and a provider restarted for being busy only gets busier (`src/web/load-shedding.ts`).
 - Every change of a session or payout that the merchant did not make itself becomes a thin webhook to `WEBHOOK_URL`,
   signed `Provider-Signature: t=<unix seconds>,v1=<hex HMAC-SHA256 of "<t>.<raw body>">`. A failed delivery is retried
-  after 1 s, doubling each time, up to 8 attempts, then given up with an error in the log. The events of one session or
-  payout go out in order. `GET /v1/events/{id}` shows an event and how its delivery is going.
+  after up to 1 s, doubling each time, up to 8 attempts, then given up with an error in the log. Each wait is shortened
+  by up to half at random, so events that failed together do not all come back at once. The events of one session or
+  payout go out in order, and at most `WEBHOOK_CONCURRENCY` events are posted at the same time; a wait for a retry does
+  not count. `GET /v1/events/{id}` shows an event and how its delivery is going.
 
 ## Configuration
 
@@ -57,9 +63,12 @@ secret ones from the Secret `payment-provider-env`, which the pipeline makes fro
 | `PROVIDER_API_KEY` | required (a local value when `local`) | **yes** | The one merchant's API key, at least 16 characters; the payments service sends it as its bearer token |
 | `WEBHOOK_SECRET` | required (a local value when `local`) | **yes** | Signs the webhooks, at least 16 characters; the payments service checks the signature with the same value |
 | `WEBHOOK_URL` | `http://payments:8080/v1/webhooks/payment-provider` | no | Where the events are posted (http or https, no query, no user name or password) |
+| `WEBHOOK_CONCURRENCY` | `5` | no | Events posted at the same time (1 to 100). payments reads the object of each one back and allows itself 10 calls to the provider at once, its users' included; so keep this well below |
 | `PUBLIC_BASE_URL` | required (`http://localhost:<PORT>` when `local`) | no | Where the buyer's browser reaches the payment pages (through the gateway); every session's `url` starts with it. http or https, no query, no user name or password |
 | `CHECKOUT_TTL_MINUTES` | `30` | no | How long a session stays open (1 to 1440) |
 | `STORE_CAP` | `10000` | no | Sessions, and separately payouts, the in-memory store keeps at most (10 to 1 000 000) |
+| `MAX_REQUESTS_IN_FLIGHT` | `100` | no | Requests in progress at the same time; one more is refused (1 to 10000) |
+| `MAX_EVENT_LOOP_DELAY_MS` | `500` | no | The mean event-loop delay of the last second above which every request but a probe is refused (20 to 10000) |
 | `PAYOUT_DELAY_MS` | `2000` | no | How long a payout stays pending before it settles (0 to 3 600 000) |
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `local`) | no | Drain delay after SIGTERM, 0 to 15000 (see "Shutdown") |
 
@@ -167,11 +176,12 @@ Nothing needs Docker or the network: where HTTP is real, the test starts a recei
 | `tests/adapters/` | The store's caps per kind, the timers, the webhook sender with fake timers (backoff, give-up, order, stop) and over real HTTP (signature, no redirect, timeout), the metrics module with its listener on a free port |
 | `tests/contracts/` | `contracts/openapi.yaml` lists exactly the routes served, every answer in every state matches it, and its limits and those of `contracts/README.md` are the code's |
 | `tests/flows.test.ts` | A deposit and a withdrawal as payments sees them, against the provider wired by `src/compose.ts`, and what a restart forgets |
+| `tests/outages.test.ts` | The process itself (`src/main.ts`) while payments is slow, too much comes in or it is told to stop: the sweep, the limits, the drain, and nothing left running |
 | `tests/logging.test.ts` | A whole deposit and withdrawal leave no key, secret, signature, metadata or full session id in the log, yet the log tells what happened |
 | `tests/chart.test.ts` | The chart's files: the metrics port with its scrape annotations and NetworkPolicy rule, the image pulled by digest |
 
-Two things that no test runs are checked by their text. `tests/web/metrics-wiring.test.ts` reads the metrics lines of
-`src/main.ts`, which is outside the coverage. `tests/chart.test.ts` reads the chart: it lints and renders just as well
+Two things are checked by their text only. `tests/web/metrics-wiring.test.ts` reads the metrics lines of `src/main.ts`,
+which is outside the coverage. `tests/chart.test.ts` reads the chart: it lints and renders just as well
 without the scrape annotations, the port name or the NetworkPolicy rule, and nothing else would notice that
 Prometheus has stopped scraping.
 

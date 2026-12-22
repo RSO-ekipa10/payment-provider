@@ -19,6 +19,8 @@ export interface Config {
   usesLocalSecrets: boolean;
   /** Where the events are posted. */
   webhookUrl: string;
+  /** How many events are posted at the same time. */
+  webhookConcurrency: number;
   /** Where browsers reach the payment pages, without a trailing slash; every session's "url" starts with it. */
   publicBaseUrl: string;
   checkoutTtlMinutes: number;
@@ -26,6 +28,8 @@ export interface Config {
   payoutDelayMs: number;
   /** How many sessions, and how many payouts, the in-memory store keeps at most. */
   storeCap: number;
+  /** When the service refuses requests at the door: too many in progress, or an event loop that lags this much. */
+  load: { maxInFlight: number; maxEventLoopDelayMs: number };
   /**
    * After SIGTERM the service answers 503 on the readiness probe and keeps serving for this long, so the load balancer
    * and the endpoints stop sending requests; only then does it close the server.
@@ -123,10 +127,15 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     webhookSecret,
     usesLocalSecrets,
     webhookUrl,
+    webhookConcurrency: integer("WEBHOOK_CONCURRENCY", 5, 1, 100),
     publicBaseUrl,
     checkoutTtlMinutes: integer("CHECKOUT_TTL_MINUTES", 30, 1, 1440),
     payoutDelayMs: integer("PAYOUT_DELAY_MS", 2000, 0, 3_600_000),
     storeCap: integer("STORE_CAP", 10_000, 10, 1_000_000),
+    load: {
+      maxInFlight: integer("MAX_REQUESTS_IN_FLIGHT", 100, 1, 10_000),
+      maxEventLoopDelayMs: integer("MAX_EVENT_LOOP_DELAY_MS", 500, 20, 10_000),
+    },
     // A local run gets no traffic routed to it, so it does not wait.
     shutdownDelayMs: integer("SHUTDOWN_DELAY_MS", isLocal ? 0 : 5000, 0, MAX_SHUTDOWN_DELAY_MS),
   };

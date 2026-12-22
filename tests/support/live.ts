@@ -9,7 +9,7 @@ import type { ProviderSettings } from "../../src/compose.js";
 import { SIGNATURE_HEADER, verifySignature } from "../../src/domain/signature.js";
 import { createLogger } from "../../src/logger.js";
 import type { Clock } from "../../src/usecases/ports.js";
-import { API_KEY, PUBLIC_BASE_URL, WEBHOOK_SECRET } from "./harness.js";
+import { API_KEY, NEVER_BUSY, PUBLIC_BASE_URL, WEBHOOK_SECRET } from "./harness.js";
 
 // Real HTTP on free localhost ports: a stand-in for the webhook endpoint of payments, and the provider as
 // src/compose.ts wires it for production, only with test settings.
@@ -98,10 +98,12 @@ export async function startProvider(options: LiveOptions) {
     {
       providerApiKey: API_KEY,
       webhookSecret: WEBHOOK_SECRET,
+      webhookConcurrency: 5,
       publicBaseUrl: PUBLIC_BASE_URL,
       checkoutTtlMinutes: 30,
       payoutDelayMs: 20,
       storeCap: 100,
+      load: { maxInFlight: 100, ...NEVER_BUSY },
       ...settings,
     },
     { logger, retryBaseDelayMs, ...(clock === undefined ? {} : { clock }), ...(post === undefined ? {} : { post }) },
