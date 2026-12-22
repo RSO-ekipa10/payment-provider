@@ -5,8 +5,7 @@ import { tenantOfRequest } from "../../src/web/auth.js";
 import { startProvider } from "../support/live.js";
 import { requestsCounted } from "../support/metrics.js";
 
-// Where the metrics are wired. src/compose.ts is run for real; src/main.ts opens ports and ends the process, so no
-// test starts it and its metrics lines are read as text.
+// Where the metrics are wired. src/compose.ts is run for real; the metrics lines of src/main.ts are read as text.
 
 const source = (path: string): string => readFileSync(new URL(`../../src/${path}`, import.meta.url), "utf8").replace(/\s+/g, " ");
 

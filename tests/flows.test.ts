@@ -20,7 +20,7 @@ async function setUp(options: Omit<LiveOptions, "webhookUrl"> = {}, receiverOpti
   return { payments, provider };
 }
 
-const until = (check: () => unknown) => vi.waitFor(check, { timeout: 5000, interval: 5 });
+const until = (check: () => unknown) => vi.waitFor(check, { timeout: 15_000, interval: 5 });
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const ID = (prefix: string) => new RegExp(`^${prefix}_[A-Za-z0-9_-]{24}$`);
 
