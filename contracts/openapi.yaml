@@ -13,7 +13,7 @@ info:
     - `POST /v1/checkout-sessions` and `POST /v1/payouts` require an `Idempotency-Key` header. Repeating a key with an
       identical body gives back the object of the first request (`200` rather than `201`); repeating it with a
       different body is `409`. A key lives as long as the session or payout it made.
-    - Errors are RFC 9457 `application/problem+json`.
+    - Errors are RFC 9457 `application/problem+json`. A failure nobody expected is a `500` `internal_error`.
     - Webhooks are thin: they name the event and the object, and the receiver reads the object back through this API.
       They are listed under `webhooks`; `contracts/README.md` explains the signature with a worked test vector.
     - Everything lives in memory. A restart forgets all sessions, payouts and events, and the number of sessions and
@@ -58,6 +58,14 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreateCheckoutSessionRequest'
+            example:
+              amount: 2500
+              currency: EUR
+              metadata:
+                tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                depositId: 01a313b1-8ca0-7f82-b9de-4cbbb6f56086
+              successUrl: https://shop.example.com/deposits/success
+              cancelUrl: https://shop.example.com/deposits/cancelled
       responses:
         '201':
           description: The new session
@@ -65,12 +73,40 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CheckoutSession'
+              example:
+                id: cs_HnBTpVxivRCBwuwia5f1inlx
+                object: checkout_session
+                url: https://pay.example.com/checkout/cs_HnBTpVxivRCBwuwia5f1inlx
+                status: open
+                amount: 2500
+                currency: EUR
+                metadata:
+                  tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                  depositId: 01a313b1-8ca0-7f82-b9de-4cbbb6f56086
+                successUrl: https://shop.example.com/deposits/success
+                cancelUrl: https://shop.example.com/deposits/cancelled
+                createdAt: '2027-01-14T10:15:00.150Z'
+                expiresAt: '2027-01-14T10:45:00.150Z'
         '200':
           description: This Idempotency-Key came before with the same body; the session it made, as it is now
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/CheckoutSession'
+              example:
+                id: cs_HnBTpVxivRCBwuwia5f1inlx
+                object: checkout_session
+                url: https://pay.example.com/checkout/cs_HnBTpVxivRCBwuwia5f1inlx
+                status: completed
+                amount: 2500
+                currency: EUR
+                metadata:
+                  tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                  depositId: 01a313b1-8ca0-7f82-b9de-4cbbb6f56086
+                successUrl: https://shop.example.com/deposits/success
+                cancelUrl: https://shop.example.com/deposits/cancelled
+                createdAt: '2027-01-14T10:15:00.150Z'
+                expiresAt: '2027-01-14T10:45:00.150Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -98,6 +134,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/CheckoutSession'
+              example:
+                id: cs_HnBTpVxivRCBwuwia5f1inlx
+                object: checkout_session
+                url: https://pay.example.com/checkout/cs_HnBTpVxivRCBwuwia5f1inlx
+                status: completed
+                amount: 2500
+                currency: EUR
+                metadata:
+                  tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                  depositId: 01a313b1-8ca0-7f82-b9de-4cbbb6f56086
+                successUrl: https://shop.example.com/deposits/success
+                cancelUrl: https://shop.example.com/deposits/cancelled
+                createdAt: '2027-01-14T10:15:00.150Z'
+                expiresAt: '2027-01-14T10:45:00.150Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -126,6 +176,13 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/CreatePayoutRequest'
+            example:
+              amount: 1500
+              currency: EUR
+              destination: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+              metadata:
+                tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                withdrawalId: 01a3185c-5000-7f4a-830a-760de6299119
       responses:
         '201':
           description: The new payout
@@ -133,12 +190,38 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Payout'
+              example:
+                id: po_GCY9bhQTUVTGJD2KiZiTR2kS
+                object: payout
+                status: pending
+                amount: 1500
+                currency: EUR
+                destination: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                metadata:
+                  tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                  withdrawalId: 01a3185c-5000-7f4a-830a-760de6299119
+                failureReason: null
+                createdAt: '2027-01-15T08:00:01.020Z'
+                settledAt: null
         '200':
           description: This Idempotency-Key came before with the same body; the payout it made, as it is now
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Payout'
+              example:
+                id: po_GCY9bhQTUVTGJD2KiZiTR2kS
+                object: payout
+                status: paid
+                amount: 1500
+                currency: EUR
+                destination: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                metadata:
+                  tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                  withdrawalId: 01a3185c-5000-7f4a-830a-760de6299119
+                failureReason: null
+                createdAt: '2027-01-15T08:00:01.020Z'
+                settledAt: '2027-01-15T08:00:03.022Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -165,6 +248,19 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Payout'
+              example:
+                id: po_GCY9bhQTUVTGJD2KiZiTR2kS
+                object: payout
+                status: paid
+                amount: 1500
+                currency: EUR
+                destination: 8e2d4a71-96b5-4f0c-a3de-1c7f5b20d968
+                metadata:
+                  tenantId: 0193f1c2-7a4e-7c3b-9d51-2f6a8b0c4e11
+                  withdrawalId: 01a3185c-5000-7f4a-830a-760de6299119
+                failureReason: null
+                createdAt: '2027-01-15T08:00:01.020Z'
+                settledAt: '2027-01-15T08:00:03.022Z'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -188,6 +284,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TestMode'
+              example:
+                declinePayouts: false
         '401':
           $ref: '#/components/responses/Unauthorized'
         '503':
@@ -206,6 +304,8 @@ paths:
           application/json:
             schema:
               $ref: '#/components/schemas/TestMode'
+            example:
+              declinePayouts: true
       responses:
         '200':
           description: The switches after the change
@@ -213,6 +313,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/TestMode'
+              example:
+                declinePayouts: true
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -241,6 +343,20 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/EventDetails'
+              example:
+                id: evt_I7qBWRPG5UqQGNsuN6QFYX48
+                type: checkout.session.completed
+                created: '2027-01-14T10:17:42.180Z'
+                data:
+                  object: checkout_session
+                  id: cs_HnBTpVxivRCBwuwia5f1inlx
+                delivery:
+                  status: delivered
+                  attempts: 1
+                  lastStatus: 200
+                  lastError: null
+                  lastAttemptAt: '2027-01-14T10:17:42.181Z'
+                  nextAttemptAt: null
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -324,8 +440,12 @@ paths:
                 type: string
         '400':
           $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/Unavailable'
   /checkout/{id}/decline:
@@ -361,8 +481,12 @@ paths:
                 type: string
         '400':
           $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -430,6 +554,13 @@ webhooks:
           application/json:
             schema:
               $ref: '#/components/schemas/WebhookEvent'
+            example:
+              id: evt_I7qBWRPG5UqQGNsuN6QFYX48
+              type: checkout.session.completed
+              created: '2027-01-14T10:17:42.180Z'
+              data:
+                object: checkout_session
+                id: cs_HnBTpVxivRCBwuwia5f1inlx
       responses:
         '2XX':
           description: Received; the event is not sent again
@@ -466,11 +597,23 @@ components:
 
   responses:
     BadRequest:
-      description: The request is invalid; `errors` names each field at fault
+      description: |
+        The request is invalid; `errors` names each field at fault. A body that is no JSON at all is `bad_request`, without
+        `errors`.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:payment-provider:problem:validation-failed
+            title: Bad Request
+            status: 400
+            detail: 'The request is invalid: amount must be <= 1000000'
+            instance: /v1/checkout-sessions
+            code: validation_failed
+            errors:
+              - field: amount
+                message: must be <= 1000000
     Unauthorized:
       description: The API key is missing or wrong
       headers:
@@ -482,36 +625,96 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:payment-provider:problem:unauthorized
+            title: Unauthorized
+            status: 401
+            detail: The API key is not valid
+            instance: /v1/checkout-sessions
+            code: unauthorized
     NotFound:
       description: There is no such object (also after a restart, which forgets everything)
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            session_not_found:
+              value:
+                type: urn:chance:payment-provider:problem:session-not-found
+                title: Not Found
+                status: 404
+                detail: No such checkout session
+                instance: /v1/checkout-sessions/cs_HnBTpVxivRCBwuwia5f1inlx
+                code: session_not_found
+            payout_not_found:
+              value:
+                type: urn:chance:payment-provider:problem:payout-not-found
+                title: Not Found
+                status: 404
+                detail: No such payout
+                instance: /v1/payouts/po_GCY9bhQTUVTGJD2KiZiTR2kS
+                code: payout_not_found
+            event_not_found:
+              value:
+                type: urn:chance:payment-provider:problem:event-not-found
+                title: Not Found
+                status: 404
+                detail: No such event
+                instance: /v1/events/evt_I7qBWRPG5UqQGNsuN6QFYX48
+                code: event_not_found
     PayloadTooLarge:
-      description: The body is over 16 KiB; it is refused unread
+      description: The body is over 16 KiB (a form of the payment page over 1 KiB); it is refused unread
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:payment-provider:problem:bad-request
+            title: Payload Too Large
+            status: 413
+            detail: Request body is too large
+            instance: /v1/checkout-sessions
+            code: bad_request
     UnsupportedMediaType:
-      description: The body is not JSON (its `Content-Type` is not `application/json`)
+      description: The body is not JSON (its `Content-Type` is not `application/json`); the payment page takes a form too
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:payment-provider:problem:bad-request
+            title: Unsupported Media Type
+            status: 415
+            detail: Unsupported Media Type
+            instance: /v1/checkout-sessions
+            code: bad_request
     UriTooLong:
       description: A path segment is over 100 characters long. An id of 65 to 100 characters is a `400`.
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:payment-provider:problem:uri-too-long
+            title: URI Too Long
+            status: 414
+            detail: A path parameter is too long
+            instance: /v1/checkout-sessions/cs_HnBTpVxivRCBwuwia5f1inlx-HnBTpVxivRCBwuwia5f1inlx-HnBTpVxivRCBwuwia5f1inlx-HnBTpVxivRCBwuwia5f1inlx-HnBTpVxivRCBwuwia5f1inlx
+            code: uri_too_long
     IdempotencyConflict:
       description: The Idempotency-Key was used before with a different body (code `idempotency_key_reused`)
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:payment-provider:problem:idempotency-key-reused
+            title: Conflict
+            status: 409
+            detail: This Idempotency-Key was used for a request with another body
+            instance: /v1/checkout-sessions
+            code: idempotency_key_reused
     Unavailable:
       description: |
         Repeat the request after `Retry-After`; nothing has happened. Codes: `overloaded` (any route: too many requests
@@ -526,18 +729,44 @@ components:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          examples:
+            overloaded:
+              value:
+                type: urn:chance:payment-provider:problem:overloaded
+                title: Service Unavailable
+                status: 503
+                detail: The service has too many requests in progress; try again shortly
+                instance: /v1/checkout-sessions
+                code: overloaded
+            capacity_exceeded:
+              value:
+                type: urn:chance:payment-provider:problem:capacity-exceeded
+                title: Service Unavailable
+                status: 503
+                detail: The provider holds too many open payments; try again later
+                instance: /v1/checkout-sessions
+                code: capacity_exceeded
     Up:
       description: Up
       content:
         application/json:
           schema:
             $ref: '#/components/schemas/Health'
+          example:
+            status: up
     ProbeFailed:
       description: Not up
       content:
         application/problem+json:
           schema:
             $ref: '#/components/schemas/Problem'
+          example:
+            type: urn:chance:payment-provider:problem:shutting-down
+            title: Service Unavailable
+            status: 503
+            detail: The service is shutting down
+            instance: /health/ready
+            code: shutting_down
 
   schemas:
     Problem:
