@@ -1,3 +1,4 @@
+import { STATUS_CODES } from "node:http";
 import type { LightMyRequestResponse } from "fastify";
 import { describe, expect, it } from "vitest";
 import { DEFAULT_BASE_DELAY_MS, DEFAULT_CONCURRENCY, DEFAULT_MAX_ATTEMPTS, DEFAULT_TIMEOUT_MS } from "../../src/adapters/webhooks/webhook-sender.js";
@@ -14,11 +15,14 @@ import {
 } from "../../src/domain/input.js";
 import { createHarness, payoutBody, sessionBody } from "../support/harness.js";
 import {
+  answerBodies,
   danglingRefs,
   documentedStatus,
+  errorsAgainst,
   openapi,
   operations,
   readContract,
+  requestBodies,
   requestErrors,
   resolved,
   responseErrors,
@@ -106,6 +110,28 @@ describe("contracts/openapi.yaml", () => {
         const htmlPage = path.startsWith("/checkout/") && (status === "404" || status === "409");
         const expected = htmlPage ? ["text/html"] : ["application/problem+json"];
         expect(Object.keys(resolved(response)["content"] ?? {}), `${method} ${path} ${status}`).toEqual(expected);
+      }
+    }
+  });
+
+  it("shows a valid example of every JSON body, the webhook's included", () => {
+    expect(requestBodies().map(({ where }) => where)).toContain("receiveProviderEvent request");
+    for (const { where, schema, examples } of [...requestBodies(), ...answerBodies()]) {
+      expect(examples.length, where).toBeGreaterThan(0);
+      for (const example of examples) expect(errorsAgainst(schema, example), where).toEqual([]);
+    }
+  });
+
+  it("shows errors in the provider's own words: its type prefix, the title of the status, a detail and a path", () => {
+    for (const { where, path, method, status, examples } of answerBodies().filter((body) => /^[45]/.test(body.status))) {
+      for (const example of examples as { status: number; code: string }[]) {
+        expect(documentedStatus(path, method, example.status), where).toBe(status);
+        expect(example, where).toMatchObject({
+          type: `urn:chance:payment-provider:problem:${example.code.replaceAll("_", "-")}`,
+          title: STATUS_CODES[example.status],
+          detail: expect.stringMatching(/./),
+          instance: expect.stringMatching(/^\//),
+        });
       }
     }
   });

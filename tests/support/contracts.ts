@@ -54,7 +54,7 @@ const ajv = new Ajv2020({ strict: false, allErrors: true });
 addFormats.default(ajv);
 
 /** What is wrong with a value against a schema of the contract; empty when nothing. */
-function errorsAgainst(schema: Document, value: unknown): string[] {
+export function errorsAgainst(schema: Document, value: unknown): string[] {
   const validate = ajv.compile({ components: openapi["components"], ...schema });
   return validate(value) ? [] : (validate.errors ?? []).map((error: ErrorObject) => `${error.instancePath} ${error.message ?? ""}`);
 }
@@ -68,6 +68,37 @@ export function responseErrors(path: string, method: string, status: number | st
   if (!content) return [`${method} ${path} ${status} has no JSON body in the contract`];
   return errorsAgainst(content.schema, body);
 }
+
+export interface JsonBody {
+  /** e.g. "createPayout request" or "createPayout 201". */
+  where: string;
+  schema: Document;
+  /** The values of `example` or `examples`. */
+  examples: unknown[];
+}
+
+function jsonBodies(where: string, holder: Document = {}): JsonBody[] {
+  return Object.entries((resolved(holder)["content"] ?? {}) as Record<string, Document>)
+    .filter(([type]) => type.endsWith("json"))
+    .map(([, media]) => {
+      const named = Object.values((media["examples"] ?? {}) as Record<string, { value: unknown }>).map(({ value }) => value);
+      return { where, schema: media["schema"], examples: "example" in media ? [media["example"]] : named };
+    });
+}
+
+/** The JSON bodies a caller sends, and the one the provider sends to the webhook URL. */
+export const requestBodies = (): JsonBody[] => {
+  const webhooks = Object.values(openapi["webhooks"] as Record<string, Document>).flatMap((item) => Object.values(item) as Document[]);
+  return [...operations().map(({ spec }) => spec), ...webhooks].flatMap((spec) => jsonBodies(`${spec["operationId"]} request`, spec["requestBody"]));
+};
+
+/** The JSON bodies of the answers, each with its operation and the status as the contract writes it ("5XX" included). */
+export const answerBodies = (): (JsonBody & Operation & { status: string })[] =>
+  operations().flatMap((operation) =>
+    Object.entries(operation.spec["responses"] as Record<string, Document>).flatMap(([status, response]) =>
+      jsonBodies(`${operation.spec["operationId"]} ${status}`, response).map((body) => ({ ...body, ...operation, status })),
+    ),
+  );
 
 /** What is wrong with a value as the schema `name` of the components, e.g. "WebhookEvent". */
 export const schemaErrors = (name: string, value: unknown): string[] => errorsAgainst({ $ref: `#/components/schemas/${name}` }, value);
