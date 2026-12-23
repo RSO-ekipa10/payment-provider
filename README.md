@@ -73,7 +73,8 @@ secret ones from the Secret `payment-provider-env`, which the pipeline makes fro
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `local`) | no | Drain delay after SIGTERM, 0 to 15000 (see "Shutdown") |
 
 The API key, the webhook secret and the signatures are never logged, and a session appears in the logs only by the
-first 6 characters of its id (the whole id opens its payment page). As a second lock the logger redacts the
+first 6 characters of its id (the whole id opens its payment page). A request is logged without its query string and
+with `:id` or `:hidden` for every part of its path that could be a session's id. As a second lock the logger redacts the
 `Authorization` header and fields named like keys, secrets or signatures (`src/logger.ts`, tested).
 
 ## State is in memory
@@ -230,6 +231,8 @@ What bit while building this, and where the code deals with it:
   it has no parser for, such as `application/xml`, is the `415`.
 - **Fastify decodes `%`-escapes before it routes** (`/%76%31/test-mode` reaches `/v1/test-mode`), so the key check
   looks at the matched route and the decoded path, never at the raw URL (`src/web/auth.ts`).
+- **At `LOG_LEVEL=trace` Fastify logs the bytes of a request that Node cannot parse** (`err.rawPacket`), headers and all:
+  the `err` serializer takes them out (`src/logger.ts`).
 - **An id over 100 characters never reaches the schema**: the router answers `414` first (its `maxParamLength`).
   Fastify's own message repeats the URL, which holds the id, so the problem gets a fixed text (`src/web/problems.ts`).
 - **Chrome checks the page's `form-action` on the redirect after the form, too**, so the CSP lists the origins of the

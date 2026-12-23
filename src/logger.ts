@@ -1,14 +1,22 @@
 import { pino } from "pino";
 import type { DestinationStream, Logger } from "pino";
 
-// A session id is the bearer capability of its payment page (whoever has the link can pay or decline), so it never
-// reaches the logs: the id after /checkout/ and after /v1/checkout-sessions/ becomes :id. The use cases log only the
-// first 6 characters of an id.
-const SESSION_ID_IN_PATH = /^(\/checkout\/|\/v1\/checkout-sessions\/)[^/?#]+/;
+const BEFORE_A_SESSION_ID = ["checkout", "checkout-sessions"];
 
-/** The URL of a request as it is logged: unchanged, except for the session id. */
+/**
+ * The path of a request as it is logged. A session id is the bearer capability of its payment page (whoever has the
+ * link can pay or decline), so it never reaches the logs; the use cases log only its first 6 characters. Ids also
+ * arrive where no route expects them, and the router decodes %-escapes before it matches: a segment that looks like an
+ * id or has an escape is hidden wherever it stands. The query string is left out.
+ */
 export function loggedUrl(url: string): string {
-  return url.replace(SESSION_ID_IN_PATH, "$1:id");
+  const segments = (url.split(/[?#]/, 1)[0] ?? "").split("/");
+  return segments
+    .map((segment, index) => {
+      if (segment !== "" && BEFORE_A_SESSION_ID.includes(segments[index - 1] ?? "")) return ":id";
+      return segment.includes("cs_") || segment.includes("%") ? ":hidden" : segment;
+    })
+    .join("/");
 }
 
 interface LoggedRequest {
@@ -20,7 +28,7 @@ interface LoggedRequest {
   socket?: { remotePort?: number };
 }
 
-/** The fields of Fastify's own `req` serializer (method, url, version, host, remote address and port), URL cleaned. */
+/** The fields of Fastify's own `req` serializer, with the URL above. */
 function serializeRequest(req: LoggedRequest) {
   return {
     method: req.method,
@@ -43,7 +51,15 @@ export function createLogger(level: string, destination?: DestinationStream): Lo
       level,
       base: { service: "payment-provider" },
       timestamp: pino.stdTimeFunctions.isoTime,
-      serializers: { req: serializeRequest },
+      serializers: {
+        req: serializeRequest,
+        // Node hangs the bytes of a request it cannot parse on the error, the API key among them; Fastify logs it at `trace`.
+        err: (error: unknown) => {
+          const serialized = pino.stdSerializers.err(error as Error);
+          if (error instanceof Error) delete serialized["rawPacket"];
+          return serialized;
+        },
+      },
       redact: {
         paths: [
           "req.headers.authorization",

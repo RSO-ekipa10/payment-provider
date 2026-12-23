@@ -1,3 +1,6 @@
+import { once } from "node:events";
+import { connect } from "node:net";
+import type { AddressInfo } from "node:net";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { PostFn } from "../src/adapters/webhooks/webhook-sender.js";
 import { createLogger } from "../src/logger.js";
@@ -100,10 +103,59 @@ describe("logging", () => {
     for (const id of [paid, declined, "cs_not-known-here"]) expect(text(), id).not.toContain(id);
     const urls = lines().flatMap((line) => (line["req"] ? [line["req"].url as string] : []));
     expect(urls).toEqual(
-      expect.arrayContaining(["/checkout/:id", "/checkout/:id/pay", "/checkout/:id/decline", "/v1/checkout-sessions/:id?expand=none", "/v1/payouts/po_not-a-secret"]),
+      expect.arrayContaining(["/checkout/:id", "/checkout/:id/pay", "/checkout/:id/decline", "/v1/checkout-sessions/:id", "/v1/payouts/po_not-a-secret"]),
     );
     expect(urls.filter((url) => url.startsWith("/checkout/"))).toEqual(["/checkout/:id", "/checkout/:id/pay", "/checkout/:id/pay", "/checkout/:id/decline", "/checkout/:id"]);
     const named = lines().filter((line) => String(line["msg"]).startsWith("A checkout session")).map((line) => line["session"] as string);
     expect(named.sort()).toEqual([paid, declined, paid, declined].map((id) => id.slice(0, 6)).sort());
+  });
+
+  describe("of a request written by hand", () => {
+    const ID = "cs_Zk3vQ8sT-nYw6RbXc0LdHp5_";
+    const escaped = (text: string): string => [...Buffer.from(text)].map((byte) => `%${byte.toString(16)}`).join("");
+
+    /** Sends these bytes, past every client that would tidy them up; the status of the answer and what was logged. */
+    async function send(request: string) {
+      const { provider, text, lines } = await loggedProvider(() => Promise.resolve({ status: 204 }));
+      await provider.app.listen({ port: 0, host: "127.0.0.1" });
+      const socket = connect((provider.app.server.address() as AddressInfo).port, "127.0.0.1");
+      let answer = "";
+      socket.setEncoding("utf8").on("data", (chunk: string) => (answer += chunk));
+      socket.write(request);
+      await once(socket, "close");
+      return { status: Number(answer.split(" ", 2)[1]), text: text(), lines: lines() };
+    }
+
+    /** Whether a piece of the secret is in the text: as it is, %-escaped or as the bytes of a buffer. */
+    function holds(text: string, secret: string): boolean {
+      const decoded = text.replace(/%([0-9a-f]{2})/gi, (_escape, hex: string) => String.fromCharCode(Number.parseInt(hex, 16)));
+      return [secret.slice(3, 11), secret.slice(-8)].some((piece) => decoded.includes(piece) || text.includes([...Buffer.from(piece)].join(",")));
+    }
+
+    it.each([
+      ["escaped in part", `/checkout/${escaped("cs_Zk3v")}${ID.slice(7)}`, 404, "/checkout/:id"],
+      ["on an escaped route", `/${escaped("checkout")}/${ID}`, 404, "/:hidden/:hidden"],
+      ["in an absolute URL", `http://localhost/checkout/${ID}`, 404, "http://localhost/checkout/:id"],
+      ["in upper case", `/CHECKOUT/${ID}`, 404, "/CHECKOUT/:hidden"],
+      ["after two slashes", `/checkout//${ID}/pay`, 404, "/checkout//:hidden/pay"],
+      ["behind an escaped slash", `/checkout%2F${ID}`, 404, "/:hidden"],
+      ["with a broken escape", `/checkout/${ID}%zz`, 400, "/checkout/:id"],
+      ["alone", `/${ID}`, 404, "/:hidden"],
+      ["in the query", `/checkout?id=${ID}`, 404, "/checkout"],
+    ])("shows no session id %s", async (_case, url, status, logged) => {
+      const answer = await send(`GET ${url} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`);
+
+      expect(answer.status).toBe(status);
+      expect(answer.lines.find((line) => line["req"])?.["req"].url).toBe(logged);
+      expect(holds(answer.text, ID)).toBe(false);
+    });
+
+    it("shows nothing of one that is no HTTP: its bytes hold the key and the session id", async () => {
+      const answer = await send(`GET /v1/checkout-sessions/${ID} HTTP/1.1\r\nAuthorization: Bearer ${API_KEY}\r\nno header\r\n\r\n`);
+
+      expect(answer.status).toBe(400);
+      expect(answer.lines.map((line) => line["msg"])).toContain("client error");
+      for (const secret of [ID, API_KEY]) expect(holds(answer.text, secret)).toBe(false);
+    });
   });
 });
