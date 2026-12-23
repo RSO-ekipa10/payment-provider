@@ -7,6 +7,8 @@ export interface Config {
   /** "local" relaxes the checks; every other value (default "production") requires the settings. */
   appEnv: string;
   isLocal: boolean;
+  /** The commit the image was built from, set by the image itself; "unknown" for any other build. */
+  version: string;
   port: number;
   /** Where the listener of GET /metrics binds; never the API port. */
   metricsPort: number;
@@ -120,6 +122,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const config: Config = {
     appEnv,
     isLocal,
+    version: text("SERVICE_VERSION") ?? "unknown",
     port,
     metricsPort,
     logLevel,

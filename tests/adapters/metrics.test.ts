@@ -27,7 +27,7 @@ interface Setup {
 }
 
 function setUp({ tenantOf = tenantOfRequest, before }: Setup = {}): { metrics: Metrics; app: FastifyInstance } {
-  const metrics = createMetrics({ tenantOf });
+  const metrics = createMetrics({ tenantOf, version: "c0ffee" });
   const app = Fastify({ logger: false });
   apps.push(app);
   metrics.attach(app);
@@ -201,6 +201,11 @@ describe("the registry", () => {
     expect(text).toContain("# TYPE nodejs_eventloop_lag_seconds gauge");
   });
 
+  it("says which version runs before the first request", async () => {
+    const samples = parseSamples(await setUp().metrics.registry.metrics());
+    expect(samples.filter(({ name }) => name === "service_info")).toEqual([{ name: "service_info", labels: { version: "c0ffee" }, value: 1 }]);
+  });
+
   it("is not shared: what one createMetrics call counted, another does not show", async () => {
     const one = setUp();
     const other = setUp();
@@ -216,7 +221,7 @@ describe("the registry", () => {
 
   it("would report a pool it was given as it is at each scrape", async () => {
     const pool = { totalCount: 4, idleCount: 1, waitingCount: 2 };
-    const { registry } = createMetrics({ tenantOf: tenantOfRequest, pool });
+    const { registry } = createMetrics({ tenantOf: tenantOfRequest, version: "c0ffee", pool });
     const poolSeries = async () => parseSamples(await registry.metrics()).filter((sample) => sample.name.startsWith("db_pool_"));
 
     expect(await poolSeries()).toEqual([

@@ -26,6 +26,11 @@ RUN npm ci --omit=dev --ignore-scripts && npm cache clean --force \
 
 COPY --from=build /app/dist ./dist
 
+# The commit this image is built from, for the logs and metrics; the service calls an empty one "unknown". Down here,
+# since every layer below an ARG is built again when its value changes.
+ARG VERSION=""
+ENV SERVICE_VERSION=$VERSION
+
 # The base image's unprivileged user; the chart enforces a non-root user and a read-only file system as well.
 # All state is in memory; the service writes no file.
 USER node

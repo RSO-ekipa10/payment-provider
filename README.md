@@ -60,6 +60,7 @@ secret ones from the Secret `payment-provider-env`, which the pipeline makes fro
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `SERVICE_VERSION` | `unknown` | no | The running version, in every log line (`version`) and in the metric `service_info`. The image sets it itself, from its build argument `VERSION` (the commit) |
 | `PROVIDER_API_KEY` | required (a local value when `local`) | **yes** | The one merchant's API key, at least 16 characters; the payments service sends it as its bearer token |
 | `WEBHOOK_SECRET` | required (a local value when `local`) | **yes** | Signs the webhooks, at least 16 characters; the payments service checks the signature with the same value |
 | `WEBHOOK_URL` | `http://payments:8080/v1/webhooks/payment-provider` | no | Where the events are posted (http or https, no query, no user name or password) |
@@ -104,6 +105,7 @@ them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/ada
 |---|---|---|
 | `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
 | `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
+| `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
 - **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.

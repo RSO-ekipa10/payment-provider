@@ -93,9 +93,10 @@ export type LiveOptions = Partial<ProviderSettings> & {
 
 /** The provider from src/compose.ts, ready but on no port: requests go through inject, webhooks over real HTTP. */
 export async function startProvider(options: LiveOptions) {
-  const { clock, retryBaseDelayMs = 5, logger = createLogger("silent"), post, ...settings } = options;
+  const { clock, retryBaseDelayMs = 5, logger = createLogger("silent", "test"), post, ...settings } = options;
   const provider = composeProvider(
     {
+      version: "test",
       providerApiKey: API_KEY,
       webhookSecret: WEBHOOK_SECRET,
       webhookConcurrency: 5,

@@ -22,7 +22,16 @@ export const SWEEP_EVERY_MS = 60_000;
 
 export type ProviderSettings = Pick<
   Config,
-  "providerApiKey" | "webhookSecret" | "webhookUrl" | "webhookConcurrency" | "publicBaseUrl" | "checkoutTtlMinutes" | "payoutDelayMs" | "storeCap" | "load"
+  | "version"
+  | "providerApiKey"
+  | "webhookSecret"
+  | "webhookUrl"
+  | "webhookConcurrency"
+  | "publicBaseUrl"
+  | "checkoutTtlMinutes"
+  | "payoutDelayMs"
+  | "storeCap"
+  | "load"
 >;
 
 export interface ProviderParts {
@@ -55,7 +64,7 @@ export function composeProvider(settings: ProviderSettings, parts: ProviderParts
   const sweeper = new PeriodicJob({ name: "expire sessions", everyMs: SWEEP_EVERY_MS, run: () => expireSessions.execute(), logger });
 
   // The registry is the provider's own; main.ts serves it on the metrics port.
-  const metrics = createMetrics({ tenantOf: tenantOfRequest });
+  const metrics = createMetrics({ tenantOf: tenantOfRequest, version: settings.version });
 
   // True from the first SIGTERM on; the readiness probe reads it.
   let draining = false;

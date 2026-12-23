@@ -59,8 +59,9 @@ describe("the provider of src/compose.ts", () => {
     expect(await requestsCounted(other.metrics.registry)).toBe(0);
   });
 
-  it("takes the tenant label from tenantOfRequest", () => {
-    expect(source("compose.ts")).toContain("const metrics = createMetrics({ tenantOf: tenantOfRequest });");
+  it("takes the tenant label from tenantOfRequest and the version from the settings", async () => {
+    expect(source("compose.ts")).toContain("const metrics = createMetrics({ tenantOf: tenantOfRequest, version: settings.version });");
+    expect(await (await composed()).metrics.registry.metrics()).toContain('service_info{version="test"} 1');
   });
 });
 

@@ -15,24 +15,24 @@ afterEach(async () => {
 /** The provider as in production, logging at trace into a buffer; webhooks go to `post`, nowhere on the network. */
 async function loggedProvider(post: PostFn) {
   const { stream, text } = captureStream();
-  const provider = await startProvider({ webhookUrl: "http://payments.invalid/v1/webhooks/payment-provider", logger: createLogger("trace", stream), post, retryBaseDelayMs: 1, payoutDelayMs: 0 });
+  const provider = await startProvider({ webhookUrl: "http://payments.invalid/v1/webhooks/payment-provider", logger: createLogger("trace", "test", stream), post, retryBaseDelayMs: 1, payoutDelayMs: 0 });
   running.push(provider.stop);
   const lines = () => text().trim().split("\n").map((line) => JSON.parse(line) as Record<string, any>);
   return { provider, text, lines };
 }
 
 describe("logging", () => {
-  it("writes one JSON object per line, with the service name and an ISO time", () => {
+  it("writes one JSON object per line, with the service's name and version and an ISO time", () => {
     const { stream, text } = captureStream();
-    createLogger("info", stream).info({ eventId: "evt_1" }, "hello");
+    createLogger("info", "c0ffee", stream).info({ eventId: "evt_1" }, "hello");
     const line = JSON.parse(text().trim()) as Record<string, unknown>;
-    expect(line).toMatchObject({ level: 30, service: "payment-provider", eventId: "evt_1", msg: "hello" });
+    expect(line).toMatchObject({ level: 30, service: "payment-provider", version: "c0ffee", eventId: "evt_1", msg: "hello" });
     expect(String(line["time"])).toMatch(/^\d{4}-\d{2}-\d{2}T/);
   });
 
   it("redacts the Authorization header, API keys, secrets and signatures wherever they could appear", () => {
     const { stream, text } = captureStream();
-    createLogger("info", stream).info(
+    createLogger("info", "test", stream).info(
       {
         req: { headers: { authorization: "Bearer leaked-1", cookie: "session=leaked-2" } },
         headers: { authorization: "Bearer leaked-3", "provider-signature": "t=1,v1=leaked-4" },

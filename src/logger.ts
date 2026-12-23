@@ -41,15 +41,15 @@ function serializeRequest(req: LoggedRequest) {
 }
 
 /**
- * JSON logs. The Authorization header, cookies, API keys, webhook secrets and signatures are redacted wherever a log
- * line could carry them; the code never logs them in the first place, so this is the second lock. The web layer binds
- * the request and correlation ids.
+ * JSON logs; every line names the service and its version. The Authorization header, cookies, API keys, webhook secrets
+ * and signatures are redacted wherever a log line could carry them; the code never logs them in the first place, so this
+ * is the second lock. The web layer binds the request and correlation ids.
  */
-export function createLogger(level: string, destination?: DestinationStream): Logger {
+export function createLogger(level: string, version: string, destination?: DestinationStream): Logger {
   return pino(
     {
       level,
-      base: { service: "payment-provider" },
+      base: { service: "payment-provider", version },
       timestamp: pino.stdTimeFunctions.isoTime,
       serializers: {
         req: serializeRequest,
