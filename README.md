@@ -195,7 +195,7 @@ Prometheus has stopped scraping.
 | `src/web` | Fastify routes, the API key check, the payment page, problem details | use cases and domain |
 | `src/config.ts`, `src/compose.ts`, `src/main.ts` | Validated configuration; the composition root, which builds everything without starting it; the process start | everything |
 | `src/shutdown.ts` | The shutdown sequence; its steps are passed in, so it is tested with fake timers | the logger port |
-| `helm` | Chart with dev and prod values, a NetworkPolicy (off by default) and a `helm test` smoke test | |
+| `helm` | Chart with dev and prod values, a NetworkPolicy (on in prod) and a `helm test` smoke test | |
 
 The lint fails when an inner layer imports an outer one.
 
@@ -203,13 +203,14 @@ The lint fails when an inner layer imports an outer one.
 
 Pull requests run lint, type check, tests with coverage and chart checks; a push to `main` also builds the image once
 and pushes it to Docker Hub. The steps live in the organization's shared workflow; see
-[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). The Helm deploy to the prod namespace, with its smoke
-test and automatic rollback, is switched off for now (`deploy: false`). The gateway routes only the prefix `/checkout`
-to this service; the API is for the payments pods alone (the NetworkPolicy, once switched on, admits the gateway and
+[`.github/workflows/ci-cd.yml`](.github/workflows/ci-cd.yml). A push to `main` also releases the version: the pipeline writes the commit and the image digest into the repository
+[`deployments`](https://github.com/RSO-ekipa10/deployments), from where Argo CD brings them into the namespace `prod`, runs
+the smoke test and has a failed version taken back. The gateway routes only the prefix `/checkout`
+to this service; the API is for the payments pods alone (the NetworkPolicy, on in prod, admits the gateway and
 those pods to the HTTP port, and the monitoring namespace to the metrics port), and every API call needs the key.
 
 `PUBLIC_BASE_URL` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>` from the
-organization variable `PUBLIC_HOST`. A deploy without it stops at start with "PUBLIC_BASE_URL is required", so the Pod
+organization variable `PUBLIC_HOST`. A version without it stops at start with "PUBLIC_BASE_URL is required", so the Pod
 restarts and the release rolls back, instead of handing out payment pages on localhost.
 
 ## Known limitations
