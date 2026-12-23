@@ -13,7 +13,7 @@ info:
     - `POST /v1/checkout-sessions` and `POST /v1/payouts` require an `Idempotency-Key` header. Repeating a key with an
       identical body gives back the object of the first request (`200` rather than `201`); repeating it with a
       different body is `409`. A key lives as long as the session or payout it made.
-    - Errors are RFC 9457 `application/problem+json`.
+    - Errors are RFC 9457 `application/problem+json`. A failure nobody expected is a `500` `internal_error`.
     - Webhooks are thin: they name the event and the object, and the receiver reads the object back through this API.
       They are listed under `webhooks`; `contracts/README.md` explains the signature with a worked test vector.
     - Everything lives in memory. A restart forgets all sessions, payouts and events, and the number of sessions and
@@ -440,8 +440,12 @@ paths:
                 type: string
         '400':
           $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/Unavailable'
   /checkout/{id}/decline:
@@ -477,8 +481,12 @@ paths:
                 type: string
         '400':
           $ref: '#/components/responses/BadRequest'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '414':
           $ref: '#/components/responses/UriTooLong'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
         '503':
           $ref: '#/components/responses/Unavailable'
 
@@ -589,7 +597,9 @@ components:
 
   responses:
     BadRequest:
-      description: The request is invalid; `errors` names each field at fault
+      description: |
+        The request is invalid; `errors` names each field at fault. A body that is no JSON at all is `bad_request`, without
+        `errors`.
       content:
         application/problem+json:
           schema:
@@ -654,7 +664,7 @@ components:
                 instance: /v1/events/evt_I7qBWRPG5UqQGNsuN6QFYX48
                 code: event_not_found
     PayloadTooLarge:
-      description: The body is over 16 KiB; it is refused unread
+      description: The body is over 16 KiB (a form of the payment page over 1 KiB); it is refused unread
       content:
         application/problem+json:
           schema:
@@ -667,7 +677,7 @@ components:
             instance: /v1/checkout-sessions
             code: bad_request
     UnsupportedMediaType:
-      description: The body is not JSON (its `Content-Type` is not `application/json`)
+      description: The body is not JSON (its `Content-Type` is not `application/json`); the payment page takes a form too
       content:
         application/problem+json:
           schema:
