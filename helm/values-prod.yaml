@@ -16,3 +16,7 @@ resources:
     memory: 64Mi
   limits:
     memory: 192Mi
+
+# Only the gateway (the checkout pages) and payments reach the API, and only Prometheus the metrics.
+networkPolicy:
+  enabled: true
