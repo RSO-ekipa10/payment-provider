@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import Fastify from "fastify";
-import type { FastifyBaseLogger, FastifyInstance } from "fastify";
+import type { FastifyBaseLogger, FastifyInstance, FastifyServerOptions } from "fastify";
 import type { Logger as PinoLogger } from "pino";
 import type { Clock } from "../usecases/ports.js";
 import { apiKeyAuth, isApiRequest } from "./auth.js";
@@ -25,6 +25,8 @@ export interface WebDeps {
   health: HealthChecks;
   /** Records the request metrics; left out, the application records none (most tests). */
   metrics?: { attach(app: FastifyInstance): void };
+  /** Traces the requests; optional like the metrics. */
+  tracing?: { fastifyOptions: Pick<FastifyServerOptions, "childLoggerFactory" | "logController">; attach(app: FastifyInstance): void };
   /** When to refuse requests at the door. */
   load?: LoadLimits;
 }
@@ -51,6 +53,7 @@ const CORRELATION_ID = /^[A-Za-z0-9._:-]{1,128}$/;
 export function buildApp(deps: WebDeps): FastifyInstance {
   const logger: FastifyBaseLogger = deps.logger;
   const app: FastifyInstance = Fastify({
+    ...deps.tracing?.fastifyOptions,
     loggerInstance: logger,
     genReqId: () => randomUUID(),
     exposeHeadRoutes: false,
@@ -67,6 +70,9 @@ export function buildApp(deps: WebDeps): FastifyInstance {
   });
 
   app.decorateRequest("correlationId", "");
+
+  // Before every other hook: what they do belongs to the trace too.
+  deps.tracing?.attach(app);
 
   // Correlation: keep the caller's X-Correlation-Id or make one, send it back and bind it to the request logger.
   app.addHook("onRequest", (request, reply, done) => {

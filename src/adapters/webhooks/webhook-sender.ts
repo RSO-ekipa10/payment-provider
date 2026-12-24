@@ -1,7 +1,10 @@
+import { trace } from "@opentelemetry/api";
 import { eventBody, initialDelivery } from "../../domain/event.js";
 import type { Delivery, ProviderEvent } from "../../domain/event.js";
 import { SIGNATURE_HEADER, signatureHeader } from "../../domain/signature.js";
 import type { Clock, Logger, WebhookQueue } from "../../usecases/ports.js";
+import { inSpan, markFailed } from "../tracing/span.js";
+import { inTraceOf } from "./trace.js";
 
 export interface PostRequest {
   url: string;
@@ -22,6 +25,8 @@ export interface WebhookSenderOptions {
   logger: Logger;
   /** Hears after every attempt how far the delivery has got; the store keeps it for GET /v1/events/{id}. */
   report: (eventId: string, delivery: Delivery) => void;
+  /** The `traceparent` kept with the event's session or payout: its webhooks belong to that trace. */
+  traceOf?: (objectId: string) => string | null;
   /** Attempts in all, the first one included. */
   maxAttempts?: number;
   /** The longest wait after the first failure; it doubles with each further one. */
@@ -45,6 +50,13 @@ function failureName(error: unknown): string {
   const cause = error instanceof Error ? (error.cause as { code?: unknown } | undefined) : undefined;
   if (typeof cause?.code === "string") return cause.code;
   return error instanceof Error ? error.name : "UnknownError";
+}
+
+interface Attempt {
+  startedAt: Date;
+  /** Null when it got no answer; `failure` then says why. */
+  status: number | null;
+  failure: string | null;
 }
 
 const isSuccess = (status: number | null): boolean => status !== null && status >= 200 && status < 300;
@@ -88,8 +100,10 @@ export class WebhookSender implements WebhookQueue {
       return;
     }
     const object = event.data.id;
+    // Asked now: the store may drop the object before its last attempt.
+    const traceparent = this.options.traceOf?.(object) ?? null;
     const line: Promise<void> = (this.lines.get(object) ?? Promise.resolve())
-      .then(() => this.deliver(event))
+      .then(() => inTraceOf(traceparent, () => this.deliver(event)))
       .catch((error: unknown) => logger.error({ eventId: event.id, type: event.type, failure: failureName(error) }, "Delivering a webhook crashed"))
       .then(() => {
         // The last one out closes the line.
@@ -146,7 +160,7 @@ export class WebhookSender implements WebhookQueue {
     }
   }
 
-  private async attempt(body: string): Promise<{ startedAt: Date; status: number | null; failure: string | null }> {
+  private async attempt(body: string): Promise<Attempt> {
     const { url, secret, post, clock } = this.options;
     const startedAt = clock.now();
     const headers = { "content-type": "application/json", [SIGNATURE_HEADER]: signatureHeader(secret, Math.floor(startedAt.getTime() / 1000), body) };
@@ -158,6 +172,17 @@ export class WebhookSender implements WebhookQueue {
     }
   }
 
+  /** An attempt with a span of its own around that of the POST, which knows neither the event nor how often it was sent. */
+  private tracedAttempt({ type }: ProviderEvent, body: string, attempt: number): Promise<Attempt> {
+    const attributes = attempt === 1 ? {} : { "http.request.resend_count": attempt - 1 };
+    return inSpan(`webhook ${type}`, { attributes }, async () => {
+      const span = trace.getActiveSpan();
+      const made = await this.attempt(body);
+      if (span !== undefined && !isSuccess(made.status)) markFailed(span, made.failure ?? String(made.status));
+      return made;
+    });
+  }
+
   private async deliver(event: ProviderEvent): Promise<void> {
     const { clock, logger, report } = this.options;
     // Made once: every attempt sends the same bytes, only the signature time changes.
@@ -166,7 +191,7 @@ export class WebhookSender implements WebhookQueue {
     let delivery = initialDelivery();
     for (let attempt = 1; attempt <= this.maxAttempts; attempt += 1) {
       // stop() may come while this waits for its turn, and the signature needs the time it really goes out.
-      const made = await this.inTurn(() => (this.stopped ? null : this.attempt(body)));
+      const made = await this.inTurn(() => (this.stopped ? null : this.tracedAttempt(event, body, attempt)));
       if (made === null) return this.notSent(event, delivery.attempts);
       const { startedAt, status, failure } = made;
       delivery = { ...delivery, attempts: attempt, lastStatus: status, lastError: failure, lastAttemptAt: startedAt, nextAttemptAt: null };

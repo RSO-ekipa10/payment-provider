@@ -5,7 +5,7 @@ import tseslint from "typescript-eslint";
 // Clean Architecture: dependencies point inward. The lint fails when the domain imports an outer layer or a
 // framework, when a use case imports an adapter or the web layer, or when an adapter imports the web layer.
 // The domain may use the Node.js standard library (node:crypto for the signature), but no package.
-const frameworks = ["fastify", "pino"];
+const frameworks = ["fastify", "pino", "@opentelemetry/api"];
 const outer = (layers) => layers.flatMap((layer) => [`**/${layer}/**`, `../${layer}`, `../../${layer}`]);
 
 export default defineConfig(

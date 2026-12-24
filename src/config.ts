@@ -13,6 +13,8 @@ export interface Config {
   /** Where the listener of GET /metrics binds; never the API port. */
   metricsPort: number;
   logLevel: string;
+  /** Where the traces go (OTLP over HTTP); null sends none. */
+  tracesEndpoint: string | null;
   /** The one merchant's API key. */
   providerApiKey: string;
   /** Signs the webhooks. */
@@ -118,6 +120,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     problems.push("PUBLIC_BASE_URL is required (where browsers reach the payment pages); only APP_ENV=local may leave it out");
   }
   const publicBaseUrl = publicText === undefined ? `http://localhost:${port}` : address("PUBLIC_BASE_URL", publicText).replace(/\/+$/, "");
+  const tracesText = text("OTEL_EXPORTER_OTLP_ENDPOINT");
 
   const config: Config = {
     appEnv,
@@ -126,6 +129,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     port,
     metricsPort,
     logLevel,
+    tracesEndpoint: tracesText === undefined ? null : address("OTEL_EXPORTER_OTLP_ENDPOINT", tracesText),
     providerApiKey,
     webhookSecret,
     usesLocalSecrets,

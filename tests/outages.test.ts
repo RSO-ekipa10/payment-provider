@@ -8,6 +8,7 @@ import type * as StoreModule from "../src/adapters/memory/memory-store.js";
 import type * as LoggerModule from "../src/logger.js";
 import { API_KEY, WEBHOOK_SECRET, payoutBody, sessionBody } from "./support/harness.js";
 import { closeReceivers, startReceiver } from "./support/live.js";
+import { startTraceStore } from "./support/traces.js";
 
 // src/main.ts as it runs, while payments is slow or away and too much comes in. What the modules do is tested next to
 // them; here it is that the process really uses them, with the settings it was given, and stops as it should.
@@ -199,6 +200,38 @@ describe("the running service", () => {
     payments.answer();
     await stopped;
     expect(logged("A webhook was delivered").length).toBeGreaterThan(0);
+  });
+
+  it("sends its traces to OTEL_EXPORTER_OTLP_ENDPOINT, the webhook that the shutdown waited for included", async () => {
+    const [payments, store] = [await slowPayments(), await startTraceStore()];
+    const { payout, stop } = await start({ WEBHOOK_URL: payments.url, PAYOUT_DELAY_MS: "0", OTEL_EXPORTER_OTLP_ENDPOINT: store.url, SERVICE_VERSION: "c0ffee" });
+    await payout("under-way");
+    await vi.waitFor(() => expect(payments.received).toHaveLength(1), PATIENT);
+
+    const stopped = stop();
+    await vi.waitFor(() => expect(logged("Shutting down: the readiness probe now answers 503")).toHaveLength(1), PATIENT);
+    payments.answer();
+    await stopped;
+    await store.close();
+
+    const [request, post, webhook] = ["POST /v1/payouts", "POST 127.0.0.1", "webhook payout.paid"].map((name) => store.spans().find((span) => span.name === name));
+    expect(webhook).toMatchObject({ traceId: request?.traceId, parentSpanId: request?.spanId, failed: false });
+    expect(post).toMatchObject({ parentSpanId: webhook?.spanId });
+    expect(store.resources()).toContainEqual(expect.objectContaining({ "service.name": "payment-provider", "service.version": "c0ffee" }));
+    expect(logged("A webhook was delivered")).toEqual([expect.objectContaining({ version: "c0ffee", trace_id: request?.traceId })]);
+  });
+
+  it("goes on, and ends in time, while the store for its traces takes everything and says nothing", async () => {
+    const [payments, store] = [await startReceiver(), await startTraceStore()];
+    store.behave("hang");
+    const { payout, stop } = await start({ WEBHOOK_URL: payments.url, PAYOUT_DELAY_MS: "0", OTEL_EXPORTER_OTLP_ENDPOINT: store.url });
+    for (let n = 0; n < 20; n += 1) expect(await payout(`payout-${n}`)).toMatchObject({ status: "pending" });
+    await vi.waitFor(() => expect(logged("A webhook was delivered")).toHaveLength(20), PATIENT);
+
+    const at = performance.now();
+    await stop();
+    expect(performance.now() - at).toBeLessThan(5000);
+    await store.close();
   });
 
   it("leaves nothing running behind when it stops: no payout is settled and no session expires any more", async () => {

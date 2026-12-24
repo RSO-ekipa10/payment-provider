@@ -1,5 +1,6 @@
 import { pino } from "pino";
 import type { DestinationStream, Logger } from "pino";
+import { traceMixin } from "./adapters/tracing/log.js";
 
 const BEFORE_A_SESSION_ID = ["checkout", "checkout-sessions"];
 
@@ -41,9 +42,10 @@ function serializeRequest(req: LoggedRequest) {
 }
 
 /**
- * JSON logs; every line names the service and its version. The Authorization header, cookies, API keys, webhook secrets
- * and signatures are redacted wherever a log line could carry them; the code never logs them in the first place, so this
- * is the second lock. The web layer binds the request and correlation ids.
+ * JSON logs; every line names the service and its version, and one written inside a trace the trace (trace_id, span_id).
+ * The Authorization header, cookies, API keys, webhook secrets and signatures are redacted wherever a log line could
+ * carry them; the code never logs them in the first place, so this is the second lock. The web layer binds the request
+ * and correlation ids.
  */
 export function createLogger(level: string, version: string, destination?: DestinationStream): Logger {
   return pino(
@@ -51,6 +53,7 @@ export function createLogger(level: string, version: string, destination?: Desti
       level,
       base: { service: "payment-provider", version },
       timestamp: pino.stdTimeFunctions.isoTime,
+      mixin: traceMixin,
       serializers: {
         req: serializeRequest,
         // Node hangs the bytes of a request it cannot parse on the error, the API key among them; Fastify logs it at `trace`.
