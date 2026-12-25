@@ -1,7 +1,10 @@
+import { once } from "node:events";
+import { connect } from "node:net";
+import type { AddressInfo } from "node:net";
 import Fastify from "fastify";
 import type { FastifyInstance } from "fastify";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { METRICS_PATH, NO_TENANT, UNMATCHED_ROUTE, createMetrics, startMetricsServer } from "../../src/adapters/metrics/metrics.js";
+import { CLIENT_CLOSED_REQUEST, METRICS_PATH, NO_TENANT, UNMATCHED_ROUTE, createMetrics, startMetricsServer } from "../../src/adapters/metrics/metrics.js";
 import type { Metrics, MetricsOptions, MetricsServer } from "../../src/adapters/metrics/metrics.js";
 import { apiKeyAuth, tenantOfRequest } from "../../src/web/auth.js";
 import { registerProblemHandlers } from "../../src/web/problems.js";
@@ -196,6 +199,58 @@ describe("http_request_duration_seconds", () => {
 
     const [sum] = await scrape(metrics.registry, "http_request_duration_seconds_sum", { route: "/v1/widgets/:id" });
     expect(sum?.value).toBeGreaterThanOrEqual(0.07);
+  });
+});
+
+describe("a client that does not wait for its answer", () => {
+  /** Sends a request to a handler that is still busy, hangs up, and lets the handler answer afterwards. */
+  async function abandon(request: string, route: string): Promise<{ metrics: Metrics; waited: number }> {
+    const { metrics, app } = setUp();
+    let reached = (): void => undefined;
+    const busy = new Promise<void>((resolve) => (reached = resolve));
+    let answer = (): void => undefined;
+    const answered = new Promise<void>((resolve) => (answer = resolve));
+    const handler = async () => {
+      reached();
+      await answered;
+      return { ok: true };
+    };
+    app.route({ method: ["GET", "POST"], url: "/v1/busy", handler });
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const client = connect((app.server.address() as AddressInfo).port, "127.0.0.1");
+    client.write(request);
+    await busy;
+    await wait(60);
+    client.destroy();
+    await vi.waitFor(async () => expect(await requestsCounted(metrics.registry, { route })).toBe(1));
+    answer();
+    await wait(30);
+    const [sum] = await scrape(metrics.registry, "http_request_duration_seconds_sum", { route });
+    return { metrics, waited: sum?.value ?? 0 };
+  }
+
+  it.each([
+    ["a payout's POST", "POST /v1/busy HTTP/1.1\r\nhost: x\r\ncontent-type: application/json\r\ncontent-length: 2\r\n\r\n{}"],
+    ["a GET", "GET /v1/busy HTTP/1.1\r\nhost: x\r\n\r\n"],
+  ])("counts %s once, as 499 and with the time it waited", async (_case, request) => {
+    const { metrics, waited } = await abandon(request, "/v1/busy");
+
+    expect(await requestsCounted(metrics.registry, { status_code: String(CLIENT_CLOSED_REQUEST) })).toBe(1);
+    expect(await requestsCounted(metrics.registry)).toBe(1);
+    expect(waited).toBeGreaterThanOrEqual(0.055);
+  });
+
+  it("does not count an answered request again when its connection closes", async () => {
+    const { metrics, app } = setUp();
+    await app.listen({ host: "127.0.0.1", port: 0 });
+    const client = connect((app.server.address() as AddressInfo).port, "127.0.0.1");
+    client.write("GET /plain HTTP/1.1\r\nhost: x\r\n\r\n");
+    await once(client, "data");
+    client.destroy();
+    await wait(50);
+
+    expect(await requestsCounted(metrics.registry, { status_code: "200" })).toBe(1);
+    expect(await requestsCounted(metrics.registry)).toBe(1);
   });
 });
 

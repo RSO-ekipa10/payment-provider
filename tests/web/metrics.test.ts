@@ -110,6 +110,16 @@ describe("the request metrics of the provider", () => {
     expect(await counted({ method: "GET", route: UNMATCHED_ROUTE, status_code: "404" })).toBe(before + 1);
   });
 
+  it.each([
+    ["the page of an id that does not decode", "/checkout/%zz", 400],
+    ["an id that is too long", `/v1/checkout-sessions/${"b".repeat(101)}`, 414],
+  ])("counts %s as unmatched, though Fastify refuses it before the key check", async (_case, url, status) => {
+    expect((await h.api("GET", url)).statusCode).toBe(status);
+
+    expect(await counted({ method: "GET", route: UNMATCHED_ROUTE, status_code: String(status) })).toBe(1);
+    expect(await metrics.registry.metrics()).not.toMatch(/%zz|bbbb/);
+  });
+
   it("has no series with another tenant than none", async () => {
     expect(await requestsCounted(metrics.registry)).toBe(await counted({}));
   });

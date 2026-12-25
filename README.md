@@ -97,7 +97,7 @@ What follows:
 
 ## Metrics
 
-The service counts and times every request it answers: rate, errors and duration of its HTTP API, in the Prometheus
+The service counts and times its requests: rate, errors and duration of its HTTP API, in the Prometheus
 text format. The names, the labels and the port are those of the platform's other Node services, so one dashboard reads
 them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts)
 (prom-client 15).
@@ -114,12 +114,16 @@ them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/ada
   and closes after it. Every service has the same default, so two of them started on one machine need different
   ports.
 - **`route`** is the route's template (`/v1/checkout-sessions/:id`, `/checkout/:id/pay`), or `unmatched` for a path
-  no route matches: its `404`, or the `401` of a `/v1` path asked without the key. An id never becomes a label value,
-  so the number of series stays bounded and a session's id, which opens its payment page, stays out of the metrics.
+  no route matches: its `404`, or the `401` of a `/v1` path asked without the key. The `400` of a URL that does not
+  decode and the `414` of an id over 100 characters are `unmatched` too, with a duration of 0: Fastify answers them
+  before it looks for a route. An id never becomes a label value, so the number of series stays bounded and a session's
+  id, which opens its payment page, stays out of the metrics.
 - **`tenant`** is always `none`. The key stands for the one merchant and no request carries a verified tenant; a
   `tenantId` in a session's metadata is the caller's own word and never a label.
 - **Errors** are the `status_code` values from 400 up. The duration runs from the arrival of the request to the end
   of its answer, the key check included.
+- **`499`** is a request whose client hung up before its answer was complete, with the time until then: payments gave
+  up waiting, or somebody closed the payment page. What it asked for may still have happened.
 - **In the chart** the port is the value `metrics.port`: rendered as `METRICS_PORT`, as the container port `metrics`
   and into the Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port` and `prometheus.io/path: /metrics`,
   where Prometheus finds its target. The Service does not expose it, and rendering fails when it equals
