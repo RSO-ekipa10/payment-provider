@@ -154,6 +154,9 @@ service of the platform.
   ids and anything else a caller wrote. A failed span has the status, or the code or class of the error, in `error.type`,
   never a message. `tests/tracing.test.ts` looks for all of these in what arrives at a receiver.
 - **No span** for the probes, for `/metrics` and for the sweep.
+- **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. The NetworkPolicy limits only who comes in, so sending needs no rule here;
+  the store may need one that lets this namespace in.
 
 ## Shutdown
 
@@ -213,12 +216,12 @@ Nothing needs Docker or the network: where HTTP is real, the test starts a recei
 | `tests/tracing.test.ts` | The traces of a payout and a deposit with every try of their webhooks, the `traceparent` payments gets back, and no key, secret, signature, address or id in any span |
 | `tests/outages.test.ts` | The process itself (`src/main.ts`) while payments is slow, the store for the traces hangs, too much comes in or it is told to stop: the sweep, the limits, the drain, the last traces, and nothing left running |
 | `tests/logging.test.ts` | A whole deposit and withdrawal leave no key, secret, signature, metadata or full session id in the log, yet the log tells what happened |
-| `tests/chart.test.ts` | The chart's files: the metrics port with its scrape annotations and NetworkPolicy rule, the image pulled by digest |
+| `tests/chart.test.ts` | The chart's files: the metrics port with its scrape annotations and NetworkPolicy rule, the address of the traces, the image pulled by digest |
 
 Two things are checked by their text only. `tests/web/metrics-wiring.test.ts` reads the metrics lines of `src/main.ts`,
 which is outside the coverage. `tests/chart.test.ts` reads the chart: it lints and renders just as well
-without the scrape annotations, the port name or the NetworkPolicy rule, and nothing else would notice that
-Prometheus has stopped scraping.
+without the scrape annotations, the port name, the NetworkPolicy rule or the address of the traces, and nothing else would
+notice that Prometheus has stopped scraping or that the traces go nowhere.
 
 ## Layout (Clean Architecture)
 
