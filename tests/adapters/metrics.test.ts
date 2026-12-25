@@ -157,15 +157,23 @@ describe("the tenant label", () => {
 });
 
 describe("http_request_duration_seconds", () => {
-  it("observes a request once, under the counter's labels, in prom-client's default buckets", async () => {
+  it("observes a request once, under its method, route and status code, in prom-client's default buckets", async () => {
     const { metrics, app } = setUp();
     await app.inject({ method: "GET", url: "/plain" });
 
-    const labels = { method: "GET", route: "/plain", status_code: "200", tenant: NO_TENANT };
+    const labels = { method: "GET", route: "/plain", status_code: "200" };
     expect(await scrape(metrics.registry, "http_request_duration_seconds_count")).toEqual([{ name: "http_request_duration_seconds_count", labels, value: 1 }]);
     const buckets = await scrape(metrics.registry, "http_request_duration_seconds_bucket", labels);
     expect(buckets.map((bucket) => bucket.labels["le"])).toEqual(["0.005", "0.01", "0.025", "0.05", "0.1", "0.25", "0.5", "1", "2.5", "5", "10", "+Inf"]);
     expect(buckets.at(-1)?.value).toBe(1);
+  });
+
+  it("puts all tenants into the same series", async () => {
+    const { metrics, app } = setUp({ tenantOf: ({ headers }) => String(headers["x-test-tenant"]) });
+    for (const tenant of ["acme", "globex"]) await app.inject({ method: "GET", url: "/plain", headers: { "x-test-tenant": tenant } });
+
+    expect((await scrape(metrics.registry, "http_requests_total")).map(({ labels }) => labels["tenant"])).toEqual(["acme", "globex"]);
+    expect((await scrape(metrics.registry, "http_request_duration_seconds_count")).map(({ value }) => value)).toEqual([2]);
   });
 
   it("counts in seconds: 80 ms of work are past the 50 ms bucket", async () => {
@@ -261,7 +269,7 @@ describe("the metrics listener", () => {
     const body = await response.text();
     expect(body).toContain("# HELP http_requests_total ");
     expect(body).toContain('http_requests_total{method="GET",route="/v1/widgets/:id",status_code="200",tenant="none"} 1');
-    expect(body).toContain('http_request_duration_seconds_count{method="GET",route="/v1/widgets/:id",status_code="200",tenant="none"} 1');
+    expect(body).toContain('http_request_duration_seconds_count{method="GET",route="/v1/widgets/:id",status_code="200"} 1');
     expect(body).toContain("process_cpu_seconds_total");
   });
 
