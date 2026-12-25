@@ -105,7 +105,7 @@ them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/ada
 | Series | Type | Labels |
 |---|---|---|
 | `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
-| `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
+| `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | `method`, `route`, `status_code`; no `tenant`, since each combination is 14 series and anybody can create a tenant |
 | `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
