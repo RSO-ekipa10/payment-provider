@@ -161,7 +161,7 @@ export async function createHarness(options: CoreOptions & Pick<WebDeps, "metric
   const core = createCore(options);
   const draining = { value: false };
   const app: FastifyInstance = buildApp({
-    logger: createLogger("silent"),
+    logger: createLogger("silent", "test"),
     useCases: core.useCases,
     apiKey: API_KEY,
     publicBaseUrl: PUBLIC_BASE_URL,

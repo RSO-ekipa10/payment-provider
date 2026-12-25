@@ -1,8 +1,10 @@
 import { startMetricsServer } from "./adapters/metrics/metrics.js";
+import { startTracing } from "./adapters/tracing/tracing.js";
 import { composeProvider } from "./compose.js";
 import { ConfigError, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
+import { tenantOfRequest } from "./web/auth.js";
 
 // Starts what compose.ts builds and stops it again on a signal; process-level things only.
 
@@ -17,14 +19,15 @@ async function main(): Promise<void> {
     }
     throw error;
   }
-  const logger = createLogger(config.logLevel);
+  const logger = createLogger(config.logLevel, config.version);
   logger.info({ appEnv: config.appEnv }, "Starting payment-provider");
+  const tracing = await startTracing({ service: "payment-provider", version: config.version, endpoint: config.tracesEndpoint, tenantOf: tenantOfRequest, logger });
   if (config.usesLocalSecrets) {
     logger.warn({}, "PROVIDER_API_KEY or WEBHOOK_SECRET is not set: using the local development value (APP_ENV=local)");
   }
   logger.info({ cap: config.storeCap }, "Everything is kept in memory: a restart forgets every session and payout");
 
-  const provider = composeProvider(config, { logger });
+  const provider = composeProvider(config, { logger, tracing });
 
   // A listener of its own: the API port, which the gateway routes to, never serves /metrics.
   const metricsServer = await startMetricsServer(provider.metrics.registry, { port: config.metricsPort });
@@ -45,6 +48,7 @@ async function main(): Promise<void> {
       stopSweeper: () => provider.sweeper.stop(),
       stopPayouts: () => provider.scheduler.stop(),
       stopWebhooks: () => provider.webhooks.stop(),
+      stopTracing: () => tracing.stop(),
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );

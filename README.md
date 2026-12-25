@@ -60,6 +60,8 @@ secret ones from the Secret `payment-provider-env`, which the pipeline makes fro
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
 | `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `SERVICE_VERSION` | `unknown` | no | The running version, in every log line (`version`), in the metric `service_info` and in the traces. The image sets it itself, from its build argument `VERSION` (the commit) |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP (no query, no user name or password). Without it none are sent (see "Traces") |
 | `PROVIDER_API_KEY` | required (a local value when `local`) | **yes** | The one merchant's API key, at least 16 characters; the payments service sends it as its bearer token |
 | `WEBHOOK_SECRET` | required (a local value when `local`) | **yes** | Signs the webhooks, at least 16 characters; the payments service checks the signature with the same value |
 | `WEBHOOK_URL` | `http://payments:8080/v1/webhooks/payment-provider` | no | Where the events are posted (http or https, no query, no user name or password) |
@@ -73,7 +75,8 @@ secret ones from the Secret `payment-provider-env`, which the pipeline makes fro
 | `SHUTDOWN_DELAY_MS` | `5000` (`0` when `local`) | no | Drain delay after SIGTERM, 0 to 15000 (see "Shutdown") |
 
 The API key, the webhook secret and the signatures are never logged, and a session appears in the logs only by the
-first 6 characters of its id (the whole id opens its payment page). As a second lock the logger redacts the
+first 6 characters of its id (the whole id opens its payment page). A request is logged without its query string and
+with `:id` or `:hidden` for every part of its path that could be a session's id. As a second lock the logger redacts the
 `Authorization` header and fields named like keys, secrets or signatures (`src/logger.ts`, tested).
 
 ## State is in memory
@@ -103,6 +106,7 @@ them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/ada
 |---|---|---|
 | `http_requests_total` | counter | `method`, `route`, `status_code`, `tenant` |
 | `http_request_duration_seconds` | histogram, prom-client's default buckets (5 ms to 10 s) | the same |
+| `service_info` | gauge, always 1 | `version`: the commit that runs, or `unknown` |
 | `process_*`, `nodejs_*` | prom-client's default process metrics | |
 
 - **Where.** `GET /metrics` on `METRICS_PORT` (9464), a listener of its own that answers `404` to every other path.
@@ -122,12 +126,45 @@ them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/ada
   `service.port`. With `networkPolicy.enabled`, only the namespace `networkPolicy.metrics.namespace` (`monitoring`)
   reaches the port.
 
+## Traces
+
+A trace shows one request on its way through the services and where its time went. The provider takes part with
+OpenTelemetry (ADR-072); the folder [`src/adapters/tracing`](src/adapters/tracing/tracing.ts) is the same in every Node
+service of the platform.
+
+| Span | Made for | Attributes besides the status |
+|---|---|---|
+| `POST /v1/payouts` | each request, from its arrival to the end of its answer; `POST` alone when no route was found | `http.request.method`, `http.route`, `http.response.status_code` |
+| `webhook payout.paid` | each try to deliver an event | `http.request.resend_count` from the second try on |
+| `POST payments` | the HTTP request of that try | `http.request.method`, `server.address`, `server.port`, `http.response.status_code` |
+
+- **Webhooks belong to the trace of the request that made the session or payout**, however much later they go out: the
+  store keeps the `traceparent` of that request beside the idempotency key. So a deposit is one trace from payments' call
+  to the webhook that ends it, minutes later and after any number of tries; the buyer's visit to the payment page in between
+  is a trace of its own. Each try sends a `traceparent` header, with which payments goes on. The body and its signature
+  stay as they are.
+- **Where they go.** To `OTEL_EXPORTER_OTLP_ENDPOINT` with OTLP over HTTP, in batches every 2 s and beside the requests.
+  Without it nothing is sent and the SDK is not loaded, but payments' own `traceparent` still comes back to it with the
+  webhook.
+- **From the log to the trace.** Every line about a request, a payout that settles or a webhook has `trace_id` and `span_id`.
+- **All are kept**, unless the caller's `traceparent` says that its trace is not (the sampled flag).
+- **A store that is slow or gone** costs neither a request nor a webhook anything: at most 2048 spans wait, a batch is given
+  up after 5 s and the shutdown waits 2 s for the last one. The log has one line when it starts and one when it is over.
+- **What is left out.** The API key, the webhook secret and signature, the path of `WEBHOOK_URL`, idempotency keys, session
+  ids and anything else a caller wrote. A failed span has the status, or the code or class of the error, in `error.type`,
+  never a message. `tests/tracing.test.ts` looks for all of these in what arrives at a receiver.
+- **No span** for the probes, for `/metrics` and for the sweep.
+- **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. The NetworkPolicy limits only who comes in, so sending needs no rule here;
+  the store may need one that lets this namespace in.
+
 ## Shutdown
 
 On SIGTERM (Kubernetes) or SIGINT the service first answers `503` on `/health/ready` and keeps serving for
 `SHUTDOWN_DELAY_MS`, so the load balancer stops sending requests; then it stops accepting connections, finishes the
 requests in flight and closes the metrics listener. Only then does it stop the sweep, the payout timers and the
-webhook sender: what runs finishes, payouts and retries that are still waiting are dropped and logged. A second
+webhook sender: what runs finishes, payouts and retries that are still waiting are dropped and logged. Last it sends the
+traces it still has. A second
 signal changes nothing. A timer ends the process with exit code 1 when all that takes more than the delay plus 10
 seconds. The sequence is in `src/shutdown.ts` and is tested with fake timers.
 
@@ -173,17 +210,18 @@ Nothing needs Docker or the network: where HTTP is real, the test starts a recei
 | `tests/domain.test.ts` | The input rules, how sessions and payouts may change state, the fingerprint, the signature against the worked example of `contracts/README.md` |
 | `tests/usecases/` | Idempotency (a repeat, another body, two requests at once), expiry when read and by the sweep, payouts settled once and by the test mode of that moment, the caps |
 | `tests/web/` | Every status the API and the payment page give (`303`, `400`, `401`, `404`, `409`, `413`, `414`, `415`, `503`), the key check, the escaped page and its CSP, how each kind of request is counted |
-| `tests/adapters/` | The store's caps per kind, the timers, the webhook sender with fake timers (backoff, give-up, order, stop) and over real HTTP (signature, no redirect, timeout), the metrics module with its listener on a free port |
+| `tests/adapters/` | The store's caps per kind, the timers, the webhook sender with fake timers (backoff, give-up, order, stop) and over real HTTP (signature, no redirect, timeout), the metrics module with its listener on a free port, the tracing module against a small receiver of traces |
 | `tests/contracts/` | `contracts/openapi.yaml` lists exactly the routes served, every answer in every state matches it, and its limits and those of `contracts/README.md` are the code's |
 | `tests/flows.test.ts` | A deposit and a withdrawal as payments sees them, against the provider wired by `src/compose.ts`, and what a restart forgets |
-| `tests/outages.test.ts` | The process itself (`src/main.ts`) while payments is slow, too much comes in or it is told to stop: the sweep, the limits, the drain, and nothing left running |
+| `tests/tracing.test.ts` | The traces of a payout and a deposit with every try of their webhooks, the `traceparent` payments gets back, and no key, secret, signature, address or id in any span |
+| `tests/outages.test.ts` | The process itself (`src/main.ts`) while payments is slow, the store for the traces hangs, too much comes in or it is told to stop: the sweep, the limits, the drain, the last traces, and nothing left running |
 | `tests/logging.test.ts` | A whole deposit and withdrawal leave no key, secret, signature, metadata or full session id in the log, yet the log tells what happened |
-| `tests/chart.test.ts` | The chart's files: the metrics port with its scrape annotations and NetworkPolicy rule, the image pulled by digest |
+| `tests/chart.test.ts` | The chart's files: the metrics port with its scrape annotations and NetworkPolicy rule, the address of the traces, the image pulled by digest |
 
 Two things are checked by their text only. `tests/web/metrics-wiring.test.ts` reads the metrics lines of `src/main.ts`,
 which is outside the coverage. `tests/chart.test.ts` reads the chart: it lints and renders just as well
-without the scrape annotations, the port name or the NetworkPolicy rule, and nothing else would notice that
-Prometheus has stopped scraping.
+without the scrape annotations, the port name, the NetworkPolicy rule or the address of the traces, and nothing else would
+notice that Prometheus has stopped scraping or that the traces go nowhere.
 
 ## Layout (Clean Architecture)
 
@@ -191,7 +229,7 @@ Prometheus has stopped scraping.
 |---|---|---|
 | `src/domain` | Sessions, payouts, events, the signature function, the input rules and the idempotency fingerprint; no I/O | nothing outside the domain (the Node.js standard library for `crypto`) |
 | `src/usecases` | One class per use case, the ports (interfaces) | the domain |
-| `src/adapters` | The bounded in-memory store, the webhook sender (with its fetch port), the sweep and payout timers, the metrics module, the ids and the clock | use cases and domain |
+| `src/adapters` | The bounded in-memory store, the webhook sender (with its fetch port), the sweep and payout timers, the metrics and the tracing module, the ids and the clock | use cases and domain |
 | `src/web` | Fastify routes, the API key check, the payment page, problem details | use cases and domain |
 | `src/config.ts`, `src/compose.ts`, `src/main.ts` | Validated configuration; the composition root, which builds everything without starting it; the process start | everything |
 | `src/shutdown.ts` | The shutdown sequence; its steps are passed in, so it is tested with fake timers | the logger port |
@@ -230,6 +268,8 @@ What bit while building this, and where the code deals with it:
   it has no parser for, such as `application/xml`, is the `415`.
 - **Fastify decodes `%`-escapes before it routes** (`/%76%31/test-mode` reaches `/v1/test-mode`), so the key check
   looks at the matched route and the decoded path, never at the raw URL (`src/web/auth.ts`).
+- **At `LOG_LEVEL=trace` Fastify logs the bytes of a request that Node cannot parse** (`err.rawPacket`), headers and all:
+  the `err` serializer takes them out (`src/logger.ts`).
 - **An id over 100 characters never reaches the schema**: the router answers `414` first (its `maxParamLength`).
   Fastify's own message repeats the URL, which holds the id, so the problem gets a fixed text (`src/web/problems.ts`).
 - **Chrome checks the page's `form-action` on the redirect after the form, too**, so the CSP lists the origins of the

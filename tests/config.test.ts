@@ -23,9 +23,11 @@ describe("loadConfig", () => {
     expect(loadConfig(production())).toEqual({
       appEnv: "production",
       isLocal: false,
+      version: "unknown",
       port: 8080,
       metricsPort: 9464,
       logLevel: "info",
+      tracesEndpoint: null,
       providerApiKey: "prod-api-key-0123456789",
       webhookSecret: "prod-webhook-secret-0123456789",
       usesLocalSecrets: false,
@@ -139,6 +141,21 @@ describe("loadConfig", () => {
   it("waits 5 seconds after SIGTERM by default, and not at all in a local run", () => {
     expect(loadConfig(production()).shutdownDelayMs).toBe(5000);
     expect(loadConfig({ APP_ENV: "local" }).shutdownDelayMs).toBe(0);
+  });
+
+  it("takes the version the image was built with, and calls an empty one unknown", () => {
+    expect(loadConfig(production({ SERVICE_VERSION: "4f2e1b3" })).version).toBe("4f2e1b3");
+    expect(loadConfig(production({ SERVICE_VERSION: "" })).version).toBe("unknown");
+  });
+
+  it("sends traces nowhere unless it is told where, and takes a plain http or https URL only", () => {
+    expect(loadConfig(production({ OTEL_EXPORTER_OTLP_ENDPOINT: "" })).tracesEndpoint).toBeNull();
+    expect(loadConfig(production({ OTEL_EXPORTER_OTLP_ENDPOINT: "http://tempo:4318" })).tracesEndpoint).toBe("http://tempo:4318");
+    for (const url of ["tempo:4318", "grpc://tempo:4317", "http://someone:leaked@tempo:4318"]) {
+      const problems = problemsOf(production({ OTEL_EXPORTER_OTLP_ENDPOINT: url }));
+      expect(problems, url).toEqual([expect.stringContaining("OTEL_EXPORTER_OTLP_ENDPOINT must")]);
+      expect(problems.join()).not.toContain("leaked");
+    }
   });
 
   it("rejects an unknown log level and a malformed APP_ENV", () => {

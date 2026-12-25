@@ -3,6 +3,7 @@ import type { Delivery, ProviderEvent } from "../../domain/event.js";
 import type { Payout, PayoutStatus } from "../../domain/payout.js";
 import type { CheckoutSession, SessionStatus } from "../../domain/session.js";
 import type { Created, Store, StoredEvent, TestMode } from "../../usecases/ports.js";
+import { currentTraceparent } from "../webhooks/trace.js";
 
 /** How many sessions, and separately how many payouts, the store keeps at most. */
 export const DEFAULT_CAP = 10_000;
@@ -11,6 +12,8 @@ export const DEFAULT_CAP = 10_000;
 interface KeyEntry {
   fingerprint: string;
   id: string;
+  /** The trace that first request belonged to; null when it had none. */
+  traceparent: string | null;
 }
 
 /**
@@ -81,6 +84,11 @@ export class MemoryStore implements Store {
     return Promise.resolve();
   }
 
+  /** The `traceparent` of the request that made the session or payout, for the webhooks about it. */
+  traceOf(id: string): string | null {
+    return this.keys.get(this.keyOf.get(id) ?? "")?.traceparent ?? null;
+  }
+
   // Copies both ways: a caller holding the object cannot change the switch behind the store's back.
   getTestMode(): Promise<TestMode> {
     return Promise.resolve({ ...this.testMode });
@@ -117,7 +125,7 @@ export class MemoryStore implements Store {
     }
     if (table.size >= this.cap && !this.dropOldestFinished(table, isFinished)) return { kind: "full" };
     table.set(resource.id, resource);
-    this.keys.set(mapKey, { fingerprint, id: resource.id });
+    this.keys.set(mapKey, { fingerprint, id: resource.id, traceparent: currentTraceparent() });
     this.keyOf.set(resource.id, mapKey);
     return { kind: "created", value: resource };
   }

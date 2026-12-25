@@ -5,7 +5,7 @@ import type { InjectOptions } from "fastify";
 import type { Logger } from "pino";
 import type { PostFn } from "../../src/adapters/webhooks/webhook-sender.js";
 import { composeProvider } from "../../src/compose.js";
-import type { ProviderSettings } from "../../src/compose.js";
+import type { ProviderParts, ProviderSettings } from "../../src/compose.js";
 import { SIGNATURE_HEADER, verifySignature } from "../../src/domain/signature.js";
 import { createLogger } from "../../src/logger.js";
 import type { Clock } from "../../src/usecases/ports.js";
@@ -20,6 +20,7 @@ export interface ReceivedWebhook {
   contentType: string | undefined;
   rawBody: string;
   signature: string | undefined;
+  traceparent: string | undefined;
   /** The check payments makes, at the receiver's "now". */
   verified: boolean;
 }
@@ -65,7 +66,8 @@ export async function startReceiver(options: ReceiverOptions = {}) {
       const header = request.headers[SIGNATURE_HEADER.toLowerCase()];
       const signature = typeof header === "string" ? header : undefined;
       const verified = verifySignature({ secret: WEBHOOK_SECRET, header: signature, rawBody, nowSeconds: nowMs() / 1000 });
-      received.push({ method: request.method, path: request.url, contentType: request.headers["content-type"], rawBody, signature, verified });
+      const { "content-type": contentType, traceparent } = request.headers as Record<string, string | undefined>;
+      received.push({ method: request.method, path: request.url, contentType, rawBody, signature, traceparent, verified });
       answer(response, received.length - 1);
     });
   });
@@ -89,13 +91,15 @@ export type LiveOptions = Partial<ProviderSettings> & {
   logger?: Logger;
   /** Real fetch when not given. */
   post?: PostFn;
+  tracing?: ProviderParts["tracing"];
 };
 
 /** The provider from src/compose.ts, ready but on no port: requests go through inject, webhooks over real HTTP. */
 export async function startProvider(options: LiveOptions) {
-  const { clock, retryBaseDelayMs = 5, logger = createLogger("silent"), post, ...settings } = options;
+  const { clock, retryBaseDelayMs = 5, logger = createLogger("silent", "test"), post, tracing, ...settings } = options;
   const provider = composeProvider(
     {
+      version: "test",
       providerApiKey: API_KEY,
       webhookSecret: WEBHOOK_SECRET,
       webhookConcurrency: 5,
@@ -106,7 +110,7 @@ export async function startProvider(options: LiveOptions) {
       load: { maxInFlight: 100, ...NEVER_BUSY },
       ...settings,
     },
-    { logger, retryBaseDelayMs, ...(clock === undefined ? {} : { clock }), ...(post === undefined ? {} : { post }) },
+    { logger, tracing, retryBaseDelayMs, ...(clock === undefined ? {} : { clock }), ...(post === undefined ? {} : { post }) },
   );
   await provider.app.ready();
 
