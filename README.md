@@ -50,12 +50,18 @@ payments, not its flows. In short:
 ## Configuration
 
 Settings come from environment variables; the service refuses to start with a clear message when a required one is
-missing or invalid, and never prints a value. In Kubernetes the non-secret ones come from the chart's ConfigMap and the
-secret ones from the Secret `payment-provider-env`, which the pipeline makes from the organization secret
-`PAYMENT_PROVIDER_ENV`.
+missing or invalid, and never prints a value. In Kubernetes they come from the chart's ConfigMap.
+
+The two secrets are files there (ADR-064). The chart mounts the Secret `payment-provider-env` read-only at
+`/run/secrets/app` and points `SECRETS_DIR` to it; each file is a setting, its name the variable and its content the value
+([`src/secret-files.ts`](src/secret-files.ts), the same in every Node service). So neither secret is in the environment of
+the process, where a child process or a printed environment would show it. The files are read once, at start: the workflow
+`cluster` of [`deployments`](https://github.com/RSO-ekipa10/deployments), which makes the Secret from the organization
+secret `PAYMENT_PROVIDER_ENV`, restarts the Pod when a value has changed.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
+| `SECRETS_DIR` | none | no | A directory whose files are settings, one per key. A file wins over a variable of the same name; a directory or file that cannot be read stops the start |
 | `APP_ENV` | `production` | no | `local` lets the two secrets and `PUBLIC_BASE_URL` fall back to local values; every other value requires them |
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |

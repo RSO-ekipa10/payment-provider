@@ -34,6 +34,8 @@ spec:
         runAsNonRoot: true
         runAsUser: 1000
         runAsGroup: 1000
+        # The mounted Secret's files belong to root; this group may read them.
+        fsGroup: 1000
         seccompProfile:
           type: RuntimeDefault
       terminationGracePeriodSeconds: 30
@@ -51,10 +53,9 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "payment-provider.fullname" . }}
-            # After the ConfigMap, so a key in both takes the Secret's value.
-            - secretRef:
-                name: {{ .Values.existingSecret }}
-                optional: true
+          env:
+            - name: SECRETS_DIR
+              value: /run/secrets/app
           startupProbe:
             httpGet:
               path: {{ .Values.probes.startup.path }}
@@ -80,7 +81,17 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            - name: app-secrets
+              mountPath: /run/secrets/app
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 16Mi
+        # Files, not environment variables, which every child process inherits (ADR-064). They are read once, at start.
+        - name: app-secrets
+          secret:
+            secretName: {{ .Values.existingSecret }}
+            # Without the Secret the directory is empty, and the service stops and names what it lacks.
+            optional: true
+            defaultMode: 0400
