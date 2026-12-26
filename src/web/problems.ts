@@ -71,6 +71,8 @@ export function frameworkErrorHandler(error: FastifyError, request: FastifyReque
   if (status === 414) sendProblem(reply, problem(request, 414, "uri_too_long", "A path parameter is too long"));
   else if (status >= 400 && status < 500) sendProblem(reply, problem(request, status, "bad_request", "The request URL is invalid"));
   else sendProblem(reply, problem(request, 500, "internal_error", "The service failed to handle the request"));
+  // No hook runs for this answer, so nothing else would count it.
+  request.server.recordFrameworkError?.(request, reply);
 }
 
 export function registerProblemHandlers(app: FastifyInstance): void {

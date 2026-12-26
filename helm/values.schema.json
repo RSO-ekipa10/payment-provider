@@ -57,14 +57,14 @@
     "existingSecret": {
       "type": "string",
       "minLength": 1,
-      "description": "The Secret with PROVIDER_API_KEY and WEBHOOK_SECRET, read into the environment after the ConfigMap."
+      "description": "The Secret with PROVIDER_API_KEY and WEBHOOK_SECRET, mounted as files."
     },
     "env": {
       "type": "object",
       "description": "Non-secret settings only. Secrets belong in the Secret named by existingSecret, the two ports and the address of the traces have values of their own, and the image itself says which version it is.",
       "propertyNames": {
         "pattern": "^[A-Z][A-Z0-9_]*$",
-        "not": { "enum": ["PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION", "PROVIDER_API_KEY", "WEBHOOK_SECRET"] }
+        "not": { "enum": ["PORT", "METRICS_PORT", "OTEL_EXPORTER_OTLP_ENDPOINT", "SERVICE_VERSION", "PROVIDER_API_KEY", "WEBHOOK_SECRET", "SECRETS_DIR"] }
       },
       "additionalProperties": { "type": "string" },
       "required": ["APP_ENV", "PUBLIC_BASE_URL", "WEBHOOK_URL"]

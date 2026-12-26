@@ -1,5 +1,8 @@
-// Typed configuration from environment variables, checked once at start. A bad or missing setting stops the start
-// with one message naming every problem; values are never printed (they may be secrets).
+// Typed configuration, checked once at start: environment variables, and for the secrets the files of SECRETS_DIR, which
+// a local run does without. A bad or missing setting stops the start with one message naming every problem; values are
+// never printed (they may be secrets).
+
+import { SecretFilesError, withSecretFiles } from "./secret-files.js";
 
 const LOG_LEVELS = ["fatal", "error", "warn", "info", "debug", "trace", "silent"];
 
@@ -59,8 +62,15 @@ export class ConfigError extends Error {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   const problems: string[] = [];
+  let settings = env;
+  try {
+    settings = withSecretFiles(env);
+  } catch (error) {
+    if (!(error instanceof SecretFilesError)) throw error;
+    problems.push(error.message);
+  }
   const text = (name: string): string | undefined => {
-    const value = env[name]?.trim();
+    const value = settings[name]?.trim();
     return value ? value : undefined;
   };
   const integer = (name: string, fallback: number, min: number, max: number): number => {

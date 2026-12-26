@@ -1,4 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { ConfigError, LOCAL_API_KEY, LOCAL_WEBHOOK_SECRET, MAX_SHUTDOWN_DELAY_MS, loadConfig } from "../src/config.js";
 
 // The settings production requires, with values that pass.
@@ -183,5 +186,38 @@ describe("loadConfig", () => {
       appEnv: "dev",
       shutdownDelayMs: 200,
     });
+  });
+});
+
+describe("the settings in files of SECRETS_DIR", () => {
+  let dir: string;
+  beforeEach(() => {
+    dir = mkdtempSync(join(tmpdir(), "payment-provider-secrets-"));
+  });
+  afterEach(() => {
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  it("give both secrets, before variables of the same names", () => {
+    writeFileSync(join(dir, "PROVIDER_API_KEY"), "api-key-of-the-file-0123\n");
+    writeFileSync(join(dir, "WEBHOOK_SECRET"), "webhook-secret-of-the-file-0123\n");
+
+    const config = loadConfig(production({ SECRETS_DIR: dir }));
+
+    expect(config).toMatchObject({ providerApiKey: "api-key-of-the-file-0123", webhookSecret: "webhook-secret-of-the-file-0123" });
+  });
+
+  it("are held to the same rules: too short a key is refused, and not shown", () => {
+    writeFileSync(join(dir, "PROVIDER_API_KEY"), "short-one");
+
+    expect(problemsOf(production({ SECRETS_DIR: dir })).join()).toMatch(/^PROVIDER_API_KEY must (?!.*short-one)/);
+  });
+
+  it("stop the start when the directory is not there, with its name beside the other problems", () => {
+    const gone = join(dir, "gone");
+    expect(problemsOf({ ...production(), SECRETS_DIR: gone, PORT: "none" })).toEqual([
+      `SECRETS_DIR: the directory ${gone} cannot be read (ENOENT)`,
+      "PORT must be an integer from 1 to 65535",
+    ]);
   });
 });

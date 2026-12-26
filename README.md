@@ -50,12 +50,18 @@ payments, not its flows. In short:
 ## Configuration
 
 Settings come from environment variables; the service refuses to start with a clear message when a required one is
-missing or invalid, and never prints a value. In Kubernetes the non-secret ones come from the chart's ConfigMap and the
-secret ones from the Secret `payment-provider-env`, which the pipeline makes from the organization secret
-`PAYMENT_PROVIDER_ENV`.
+missing or invalid, and never prints a value. In Kubernetes they come from the chart's ConfigMap.
+
+The two secrets are files there (ADR-064). The chart mounts the Secret `payment-provider-env` read-only at
+`/run/secrets/app` and points `SECRETS_DIR` to it; each file is a setting, its name the variable and its content the value
+([`src/secret-files.ts`](src/secret-files.ts), the same in every Node service). So neither secret is in the environment of
+the process, where a child process or a printed environment would show it. The files are read once, at start: the workflow
+`cluster` of [`deployments`](https://github.com/RSO-ekipa10/deployments), which makes the Secret from the organization
+secret `PAYMENT_PROVIDER_ENV`, restarts the Pod when a value has changed.
 
 | Variable | Default | Secret | Meaning |
 |---|---|---|---|
+| `SECRETS_DIR` | none | no | A directory whose files are settings, one per key. A file wins over a variable of the same name; a directory or file that cannot be read stops the start |
 | `APP_ENV` | `production` | no | `local` lets the two secrets and `PUBLIC_BASE_URL` fall back to local values; every other value requires them |
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
@@ -97,7 +103,7 @@ What follows:
 
 ## Metrics
 
-The service counts and times every request it answers: rate, errors and duration of its HTTP API, in the Prometheus
+The service counts and times its requests: rate, errors and duration of its HTTP API, in the Prometheus
 text format. The names, the labels and the port are those of the platform's other Node services, so one dashboard reads
 them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/adapters/metrics/metrics.ts)
 (prom-client 15).
@@ -114,12 +120,16 @@ them all; they come from one module, [`src/adapters/metrics/metrics.ts`](src/ada
   and closes after it. Every service has the same default, so two of them started on one machine need different
   ports.
 - **`route`** is the route's template (`/v1/checkout-sessions/:id`, `/checkout/:id/pay`), or `unmatched` for a path
-  no route matches: its `404`, or the `401` of a `/v1` path asked without the key. An id never becomes a label value,
-  so the number of series stays bounded and a session's id, which opens its payment page, stays out of the metrics.
+  no route matches: its `404`, or the `401` of a `/v1` path asked without the key. The `400` of a URL that does not
+  decode and the `414` of an id over 100 characters are `unmatched` too, with a duration of 0: Fastify answers them
+  before it looks for a route. An id never becomes a label value, so the number of series stays bounded and a session's
+  id, which opens its payment page, stays out of the metrics.
 - **`tenant`** is always `none`. The key stands for the one merchant and no request carries a verified tenant; a
   `tenantId` in a session's metadata is the caller's own word and never a label.
 - **Errors** are the `status_code` values from 400 up. The duration runs from the arrival of the request to the end
   of its answer, the key check included.
+- **`499`** is a request whose client hung up before its answer was complete, with the time until then: payments gave
+  up waiting, or somebody closed the payment page. What it asked for may still have happened.
 - **In the chart** the port is the value `metrics.port`: rendered as `METRICS_PORT`, as the container port `metrics`
   and into the Pod annotations `prometheus.io/scrape: "true"`, `prometheus.io/port` and `prometheus.io/path: /metrics`,
   where Prometheus finds its target. The Service does not expose it, and rendering fails when it equals
