@@ -36,7 +36,6 @@ existingSecret: payment-provider-env
 # Non-secret settings, rendered into a ConfigMap (every value a string). README.md describes each key.
 env:
   APP_ENV: production
-  LOG_LEVEL: info
   # Where browsers reach the payment pages; every session's "url" starts with it. In prod the deploy pipeline sets it
   # from the organization variable PUBLIC_HOST (host-values in ci-cd.yml).
   PUBLIC_BASE_URL: http://localhost:8080
@@ -53,9 +52,16 @@ env:
   MAX_EVENT_LOOP_DELAY_MS: "500"
   # How long a payout stays pending before it is paid, or failed while the test mode declines payouts.
   PAYOUT_DELAY_MS: "2000"
+  # The mounted file of `runtime` is also read this often: a ConfigMap update swaps a link, which a watch can miss.
+  RUNTIME_CONFIG_POLL_MS: "10000"
   # Drain after SIGTERM: readiness answers 503 and the Pod keeps serving this long before it closes. Together with the
   # 10 seconds a close may take it has to fit into terminationGracePeriodSeconds (30 in the Deployment).
   SHUTDOWN_DELAY_MS: "5000"
+
+# Runtime keys (ADR-037), rendered as runtime.json into a second ConfigMap and mounted as a directory. The service reads the
+# file again when it changes, so a change needs no restart.
+runtime:
+  LOG_LEVEL: info
 
 resources:
   requests:
