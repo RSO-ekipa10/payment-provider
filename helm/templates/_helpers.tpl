@@ -17,6 +17,11 @@ app.kubernetes.io/managed-by: {{ .Release.Service }}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version }}
 {{- end -}}
 
+{{/* Where the runtime ConfigMap is mounted, as a directory. */}}
+{{- define "payment-provider.runtimeDir" -}}
+/etc/payment-provider/runtime
+{{- end -}}
+
 {{/* Restricted container security context, shared by every container. */}}
 {{- define "payment-provider.containerSecurityContext" -}}
 allowPrivilegeEscalation: false

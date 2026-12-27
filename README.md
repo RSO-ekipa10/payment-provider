@@ -65,7 +65,9 @@ secret `PAYMENT_PROVIDER_ENV`, restarts the Pod when a value has changed.
 | `APP_ENV` | `production` | no | `local` lets the two secrets and `PUBLIC_BASE_URL` fall back to local values; every other value requires them |
 | `PORT` | `8080` | no | HTTP port |
 | `METRICS_PORT` | `9464` | no | Port of the listener that serves `GET /metrics` (1 to 65535); never the same as `PORT` (see "Metrics") |
-| `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent` |
+| `LOG_LEVEL` | `info` | no | `fatal`, `error`, `warn`, `info`, `debug`, `trace` or `silent`. Set here it stays; the chart leaves it to `runtime.json`, which can change it at any time |
+| `RUNTIME_CONFIG_DIR` | none | no | The mounted directory of `runtime.json`; the chart sets it. Without it the log level stays that of the start |
+| `RUNTIME_CONFIG_POLL_MS` | `10000` | no | How often that file is read besides the watch (1000 to 3600000) |
 | `SERVICE_VERSION` | `unknown` | no | The running version, in every log line (`version`), in the metric `service_info` and in the traces. The image sets it itself, from its build argument `VERSION` (the commit) |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | none | no | Where the traces go, e.g. `http://tempo:4318`: the base address of a receiver of OTLP over HTTP (no query, no user name or password). Without it none are sent (see "Traces") |
 | `PROVIDER_API_KEY` | required (a local value when `local`) | **yes** | The one merchant's API key, at least 16 characters; the payments service sends it as its bearer token |
@@ -84,6 +86,13 @@ The API key, the webhook secret and the signatures are never logged, and a sessi
 first 6 characters of its id (the whole id opens its payment page). A request is logged without its query string and
 with `:id` or `:hidden` for every part of its path that could be a session's id. As a second lock the logger redacts the
 `Authorization` header and fields named like keys, secrets or signatures (`src/logger.ts`, tested).
+
+**Changing the log level** needs no restart in the cluster, which would forget every session. `LOG_LEVEL` is a runtime key there (ADR-037): the chart
+renders its value `runtime` into `runtime.json` of a ConfigMap of its own, and the service follows the mounted file
+([`src/adapters/config/log-level-file.ts`](src/adapters/config/log-level-file.ts)). One line among the settings of payment-provider in
+`apps/values.yaml` of [`deployments`](https://github.com/RSO-ekipa10/deployments) does it, about a minute after Argo CD has
+seen it: `"runtime.LOG_LEVEL": debug`. A level that does not exist is refused by the chart, and in a file made by hand it
+changes nothing and gets a warning.
 
 ## State is in memory
 
@@ -239,7 +248,7 @@ notice that Prometheus has stopped scraping or that the traces go nowhere.
 |---|---|---|
 | `src/domain` | Sessions, payouts, events, the signature function, the input rules and the idempotency fingerprint; no I/O | nothing outside the domain (the Node.js standard library for `crypto`) |
 | `src/usecases` | One class per use case, the ports (interfaces) | the domain |
-| `src/adapters` | The bounded in-memory store, the webhook sender (with its fetch port), the sweep and payout timers, the metrics and the tracing module, the ids and the clock | use cases and domain |
+| `src/adapters` | The bounded in-memory store, the webhook sender (with its fetch port), the sweep and payout timers, the mounted file with the log level, the metrics and the tracing module, the ids and the clock | use cases and domain |
 | `src/web` | Fastify routes, the API key check, the payment page, problem details | use cases and domain |
 | `src/config.ts`, `src/compose.ts`, `src/main.ts` | Validated configuration; the composition root, which builds everything without starting it; the process start | everything |
 | `src/shutdown.ts` | The shutdown sequence; its steps are passed in, so it is tested with fake timers | the logger port |
