@@ -1,7 +1,9 @@
+import { join } from "node:path";
+import { logLevelFile } from "./adapters/config/log-level-file.js";
 import { startMetricsServer } from "./adapters/metrics/metrics.js";
 import { startTracing } from "./adapters/tracing/tracing.js";
 import { composeProvider } from "./compose.js";
-import { ConfigError, loadConfig } from "./config.js";
+import { ConfigError, LOG_LEVELS, RUNTIME_CONFIG_FILE_NAME, loadConfig } from "./config.js";
 import { createLogger } from "./logger.js";
 import { createShutdown, registerShutdownSignals } from "./shutdown.js";
 import { tenantOfRequest } from "./web/auth.js";
@@ -22,6 +24,13 @@ async function main(): Promise<void> {
   const logger = createLogger(config.logLevel, config.version);
   logger.info({ appEnv: config.appEnv }, "Starting payment-provider");
   const tracing = await startTracing({ service: "payment-provider", version: config.version, endpoint: config.tracesEndpoint, tenantOf: tenantOfRequest, logger });
+  const levelFile = logLevelFile({
+    path: config.runtimeConfigDir === null || config.logLevelFixed ? null : join(config.runtimeConfigDir, RUNTIME_CONFIG_FILE_NAME),
+    pollMs: config.runtimeConfigPollMs,
+    logger,
+    levels: LOG_LEVELS,
+  });
+  await levelFile.start();
   if (config.usesLocalSecrets) {
     logger.warn({}, "PROVIDER_API_KEY or WEBHOOK_SECRET is not set: using the local development value (APP_ENV=local)");
   }
@@ -48,7 +57,10 @@ async function main(): Promise<void> {
       stopSweeper: () => provider.sweeper.stop(),
       stopPayouts: () => provider.scheduler.stop(),
       stopWebhooks: () => provider.webhooks.stop(),
-      stopTracing: () => tracing.stop(),
+      stopTracing: () => {
+        levelFile.stop();
+        return tracing.stop();
+      },
     },
     { logger, delayMs: config.shutdownDelayMs, exit: (code) => process.exit(code) },
   );

@@ -30,6 +30,9 @@ describe("loadConfig", () => {
       port: 8080,
       metricsPort: 9464,
       logLevel: "info",
+      logLevelFixed: false,
+      runtimeConfigDir: null,
+      runtimeConfigPollMs: 10_000,
       tracesEndpoint: null,
       providerApiKey: "prod-api-key-0123456789",
       webhookSecret: "prod-webhook-secret-0123456789",
@@ -43,6 +46,13 @@ describe("loadConfig", () => {
       payoutDelayMs: 2000,
       shutdownDelayMs: 5000,
     });
+  });
+
+  it("lets the mounted file change the log level, unless the environment set it", () => {
+    expect(loadConfig(production())).toMatchObject({ runtimeConfigDir: null, logLevelFixed: false });
+    const mounted = loadConfig(production({ RUNTIME_CONFIG_DIR: "/etc/payment-provider/runtime", RUNTIME_CONFIG_POLL_MS: "2000", LOG_LEVEL: "info" }));
+    expect(mounted).toMatchObject({ runtimeConfigDir: "/etc/payment-provider/runtime", runtimeConfigPollMs: 2000, logLevelFixed: true });
+    expect(problemsOf(production({ RUNTIME_CONFIG_POLL_MS: "10" }))).toEqual(["RUNTIME_CONFIG_POLL_MS must be an integer from 1000 to 3600000"]);
   });
 
   it("lets only APP_ENV=local leave out the secrets and the public address, and says it used a local secret", () => {
