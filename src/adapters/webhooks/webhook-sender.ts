@@ -42,7 +42,7 @@ export interface WebhookSenderOptions {
 export const DEFAULT_MAX_ATTEMPTS = 8;
 export const DEFAULT_BASE_DELAY_MS = 1000;
 export const DEFAULT_TIMEOUT_MS = 5000;
-/** payments reads the object of every event back, with at most 10 calls at once; half of them are left to its users. */
+/** payments reads the object of every event back, from the 20 calls at once that its users' deposits and payouts need too. */
 export const DEFAULT_CONCURRENCY = 5;
 
 /** Why an attempt got no answer, as a short name; never the message, which may hold the address. */
