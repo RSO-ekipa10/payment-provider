@@ -77,6 +77,7 @@ secret `PAYMENT_PROVIDER_ENV`, restarts the Pod when a value has changed.
 | `PUBLIC_BASE_URL` | required (`http://localhost:<PORT>` when `local`) | no | Where the buyer's browser reaches the payment pages (through the gateway); every session's `url` starts with it. http or https, no query, no user name or password |
 | `CHECKOUT_TTL_MINUTES` | `30` | no | How long a session stays open (1 to 1440) |
 | `STORE_CAP` | `10000` | no | Sessions, and separately payouts, the in-memory store keeps at most (10 to 1 000 000) |
+| `STORE_KEEP_MINUTES` | `60` | no | How old a finished session or payout must be before it gives up its place in a full store (0 to 1440) |
 | `MAX_REQUESTS_IN_FLIGHT` | `100` | no | Requests in progress at the same time; one more is refused (1 to 10000) |
 | `MAX_EVENT_LOOP_DELAY_MS` | `500` | no | The mean event-loop delay of the last second above which every request but a probe is refused (20 to 10000) |
 | `PAYOUT_DELAY_MS` | `2000` | no | How long a payout stays pending before it settles (0 to 3 600 000) |
@@ -104,8 +105,9 @@ What follows:
   pending never settles, the test mode is off again, and the events still waiting for a retry are lost. The payments
   service expires its own pending deposits; `contracts/README.md` tells its authors so.
 - **The store is bounded.** It keeps at most `STORE_CAP` sessions and, apart from them, as many payouts. A new one makes
-  room by dropping the oldest finished one of its kind with its key and its events; when every stored one is still open
-  (or pending), the answer is `503 capacity_exceeded` with `Retry-After: 60`.
+  room by dropping the oldest finished one of its kind with its key and its events, if that one is older than
+  `STORE_KEEP_MINUTES`; when there is none, the answer is `503 capacity_exceeded` with `Retry-After: 60`. A younger one
+  stays, because the payments service may still ask how it ended, and a `404` would tell it that the payout was lost.
 - **Nobody needs to look.** A session past its time turns `expired` when it is read or its page is opened, and a sweep
   every minute expires the ones nobody looks at, so their event goes out too.
 - **One replica.** A second Pod would hold other sessions, so the chart allows exactly one, updated with `Recreate`.

@@ -94,6 +94,8 @@ export class ManualScheduler implements Scheduler {
 export interface CoreOptions {
   /** Sessions, and payouts, the store keeps at most. */
   cap?: number;
+  /** How old a finished one must be before it may go. */
+  keepMinutes?: number;
   /** Lifetime of a session. */
   ttlMinutes?: number;
   /** How long a payout waits before it settles. */
@@ -102,7 +104,7 @@ export interface CoreOptions {
 
 /** The use cases over the in-memory store, with a clock, ids and a logger the test can look into. */
 export function createCore(options: CoreOptions = {}) {
-  const store = new MemoryStore(options.cap);
+  const store = new MemoryStore(options.cap, (options.keepMinutes ?? 0) * 60_000);
   const clock = new TestClock();
   const ids = new SequentialIds();
   const logger = new RecordingLogger();

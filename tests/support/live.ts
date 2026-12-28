@@ -107,6 +107,7 @@ export async function startProvider(options: LiveOptions) {
       checkoutTtlMinutes: 30,
       payoutDelayMs: 20,
       storeCap: 100,
+      storeKeepMinutes: 60,
       load: { maxInFlight: 100, ...NEVER_BUSY },
       ...settings,
     },

@@ -32,6 +32,7 @@ export type ProviderSettings = Pick<
   | "checkoutTtlMinutes"
   | "payoutDelayMs"
   | "storeCap"
+  | "storeKeepMinutes"
   | "load"
 >;
 
@@ -49,7 +50,7 @@ export interface ProviderParts {
 export function composeProvider(settings: ProviderSettings, parts: ProviderParts) {
   const { logger } = parts;
   const clock = parts.clock ?? systemClock;
-  const store = new MemoryStore(settings.storeCap);
+  const store = new MemoryStore(settings.storeCap, settings.storeKeepMinutes * 60_000);
   const webhooks = new WebhookSender({
     url: settings.webhookUrl,
     secret: settings.webhookSecret,
