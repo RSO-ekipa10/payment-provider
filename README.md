@@ -73,7 +73,7 @@ secret `PAYMENT_PROVIDER_ENV`, restarts the Pod when a value has changed.
 | `PROVIDER_API_KEY` | required (a local value when `local`) | **yes** | The one merchant's API key, at least 16 characters; the payments service sends it as its bearer token |
 | `WEBHOOK_SECRET` | required (a local value when `local`) | **yes** | Signs the webhooks, at least 16 characters; the payments service checks the signature with the same value |
 | `WEBHOOK_URL` | `http://payments:8080/v1/webhooks/payment-provider` | no | Where the events are posted (http or https, no query, no user name or password) |
-| `WEBHOOK_CONCURRENCY` | `5` | no | Events posted at the same time (1 to 100). payments reads the object of each one back and allows itself 10 calls to the provider at once, its users' included; so keep this well below |
+| `WEBHOOK_CONCURRENCY` | `5` | no | Events posted at the same time (1 to 100). payments reads the object of each one back, from the 20 calls to the provider it allows itself at once, its users' included; so keep this well below |
 | `PUBLIC_BASE_URL` | required (`http://localhost:<PORT>` when `local`) | no | Where the buyer's browser reaches the payment pages (through the gateway); every session's `url` starts with it. http or https, no query, no user name or password |
 | `CHECKOUT_TTL_MINUTES` | `30` | no | How long a session stays open (1 to 1440) |
 | `STORE_CAP` | `10000` | no | Sessions, and separately payouts, the in-memory store keeps at most (10 to 1 000 000) |
