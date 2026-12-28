@@ -42,11 +42,13 @@ env:
   CHECKOUT_TTL_MINUTES: "30"
   # Where the signed events go: the payments service through its Service in the same namespace.
   WEBHOOK_URL: http://payments:8080/v1/webhooks/payment-provider
-  # Events posted at the same time. payments asks back for each one, and has only 10 calls at once for these and for its
-  # users' deposits and payouts.
+  # Events posted at the same time. payments asks back for each one, from the same calls it has for its users' deposits
+  # and payouts.
   WEBHOOK_CONCURRENCY: "5"
   # Sessions, and separately payouts, the in-memory store keeps at most; 10 000 sessions take about 12 MiB of heap.
   STORE_CAP: "10000"
+  # A finished one gives up its place only when it is this old, because payments may still read it back.
+  STORE_KEEP_MINUTES: "60"
   # Above either of these a request is refused with 503 at once; the probes never are.
   MAX_REQUESTS_IN_FLIGHT: "100"
   MAX_EVENT_LOOP_DELAY_MS: "500"
@@ -85,7 +87,8 @@ probes:
     failureThreshold: 3
 
 # Admits the API gateway (the payment page) and the payments pods (the API) to the HTTP port, and Prometheus'
-# namespace to the metrics port; needs a network policy engine in the cluster.
+# namespace to the metrics port, and lets the service out only to payments, the traces and DNS; needs a network policy
+# engine in the cluster.
 networkPolicy:
   enabled: false
   gatewayNamespaceLabels:
@@ -97,6 +100,12 @@ networkPolicy:
   # Selected by its kubernetes.io/metadata.name label, which every namespace carries.
   metrics:
     namespace: monitoring
+  # Ports of the containers, not of the Services: the one in WEBHOOK_URL and the one that takes the traces.
+  egress:
+    paymentsPort: 8080
+    traces:
+      namespace: monitoring
+      port: 4318
 
 # Smoke test of every deploy: asks the readiness endpoint through the Service.
 smokeTest:

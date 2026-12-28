@@ -8,6 +8,9 @@ import { currentTraceparent } from "../webhooks/trace.js";
 /** How many sessions, and separately how many payouts, the store keeps at most. */
 export const DEFAULT_CAP = 10_000;
 
+/** How long a session or payout is kept after it was made, also when it finished at once. */
+export const DEFAULT_KEEP_MS = 60 * 60_000;
+
 /** What an Idempotency-Key remembers: the request it came with and the resource that request made. */
 interface KeyEntry {
   fingerprint: string;
@@ -19,9 +22,10 @@ interface KeyEntry {
 /**
  * The provider's state in memory (a team decision): a restart forgets it, and the payments service expires its own
  * pending deposits. It is bounded, sessions and payouts each on their own: with `cap` of one kind stored, a new one
- * makes room by dropping the oldest finished one of that kind with its key and its events. When every stored one is
- * still open (or pending) there is nothing to drop, the store answers "full" and the caller gets a 503, so memory never
- * grows without end. Events live and go with their session or payout, so the same caps bound them.
+ * makes room by dropping the oldest finished one of that kind with its key and its events, but none younger than `keepMs`:
+ * payments still reads those back, and a payout answered with 404 counts there as lost although it was paid. When there is
+ * nothing to drop, the store answers "full" and the caller gets a 503, so memory never grows without end. Events live and
+ * go with their session or payout, so the same caps bound them.
  */
 export class MemoryStore implements Store {
   // Maps iterate in insertion order, so the first finished session found is the oldest one.
@@ -36,7 +40,10 @@ export class MemoryStore implements Store {
   private readonly eventsOf = new Map<string, string[]>();
   private testMode: TestMode = { declinePayouts: false };
 
-  constructor(private readonly cap: number = DEFAULT_CAP) {}
+  constructor(
+    private readonly cap: number = DEFAULT_CAP,
+    private readonly keepMs: number = DEFAULT_KEEP_MS,
+  ) {}
 
   createSession(key: string, fingerprint: string, session: CheckoutSession): Promise<Created<CheckoutSession>> {
     return Promise.resolve(this.createIdempotent(this.sessions, `session:${key}`, fingerprint, session, (stored) => stored.status !== "open"));
@@ -111,7 +118,7 @@ export class MemoryStore implements Store {
     return true;
   }
 
-  private createIdempotent<T extends { id: string }>(
+  private createIdempotent<T extends { id: string; createdAt: Date }>(
     table: Map<string, T>,
     mapKey: string,
     fingerprint: string,
@@ -123,15 +130,18 @@ export class MemoryStore implements Store {
     if (entry !== undefined && earlier !== undefined) {
       return entry.fingerprint === fingerprint ? { kind: "replayed", value: earlier } : { kind: "mismatch" };
     }
-    if (table.size >= this.cap && !this.dropOldestFinished(table, isFinished)) return { kind: "full" };
+    const madeBefore = resource.createdAt.getTime() - this.keepMs;
+    if (table.size >= this.cap && !this.dropOldestFinished(table, isFinished, madeBefore)) return { kind: "full" };
     table.set(resource.id, resource);
     this.keys.set(mapKey, { fingerprint, id: resource.id, traceparent: currentTraceparent() });
     this.keyOf.set(resource.id, mapKey);
     return { kind: "created", value: resource };
   }
 
-  private dropOldestFinished<T>(table: Map<string, T>, isFinished: (stored: T) => boolean): boolean {
+  private dropOldestFinished<T extends { createdAt: Date }>(table: Map<string, T>, isFinished: (stored: T) => boolean, madeBefore: number): boolean {
     for (const [id, stored] of table) {
+      // The oldest come first, so everything after this one is too young as well.
+      if (stored.createdAt.getTime() > madeBefore) return false;
       if (!isFinished(stored)) continue;
       table.delete(id);
       const mapKey = this.keyOf.get(id);

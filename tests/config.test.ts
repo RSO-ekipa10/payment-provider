@@ -42,6 +42,7 @@ describe("loadConfig", () => {
       publicBaseUrl: "https://chance.example.test",
       checkoutTtlMinutes: 30,
       storeCap: 10_000,
+      storeKeepMinutes: 60,
       load: { maxInFlight: 100, maxEventLoopDelayMs: 500 },
       payoutDelayMs: 2000,
       shutdownDelayMs: 5000,

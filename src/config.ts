@@ -44,6 +44,7 @@ export interface Config {
   payoutDelayMs: number;
   /** How many sessions, and how many payouts, the in-memory store keeps at most. */
   storeCap: number;
+  storeKeepMinutes: number;
   /** When the service refuses requests at the door: too many in progress, or an event loop that lags this much. */
   load: { maxInFlight: number; maxEventLoopDelayMs: number };
   /**
@@ -161,6 +162,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     checkoutTtlMinutes: integer("CHECKOUT_TTL_MINUTES", 30, 1, 1440),
     payoutDelayMs: integer("PAYOUT_DELAY_MS", 2000, 0, 3_600_000),
     storeCap: integer("STORE_CAP", 10_000, 10, 1_000_000),
+    storeKeepMinutes: integer("STORE_KEEP_MINUTES", 60, 0, 1440),
     load: {
       maxInFlight: integer("MAX_REQUESTS_IN_FLIGHT", 100, 1, 10_000),
       maxEventLoopDelayMs: integer("MAX_EVENT_LOOP_DELAY_MS", 500, 20, 10_000),

@@ -44,7 +44,7 @@ describe("MemoryStore", () => {
   });
 
   it("is full while every session is open, and makes room by dropping the oldest finished one with its key and events", async () => {
-    const store = new MemoryStore(3);
+    const store = new MemoryStore(3, 0);
     for (const n of [1, 2, 3]) await store.createSession(`k${n}`, "f", session(n));
     await store.saveEvent(newEvent("checkout.session.completed", "cs_2", { id: "evt_2", now }));
     await store.saveEvent(newEvent("checkout.session.completed", "cs_3", { id: "evt_3", now }));
@@ -66,12 +66,24 @@ describe("MemoryStore", () => {
   });
 
   it("stays within its cap however many requests come", async () => {
-    const store = new MemoryStore(5);
+    const store = new MemoryStore(5, 0);
     for (let n = 1; n <= 200; n += 1) {
       const created = await store.createSession(`k${n}`, "f", session(n));
       if (created.kind === "created") await store.saveSession(complete(created.value), "open");
     }
     expect(store.sizes()).toEqual({ sessions: 5, payouts: 0, keys: 5, events: 0 });
+  });
+
+  it("keeps a finished one for its hour even when it is full, and lets it go after that", async () => {
+    const store = new MemoryStore(1, 60 * 60_000);
+    await store.createPayout("p1", "f", payout(1));
+    await store.savePayout(settle(payout(1), false, now), "pending");
+    const later = (minutes: number): Payout => ({ ...payout(2), createdAt: new Date(now.getTime() + minutes * 60_000) });
+
+    await expect(store.createPayout("p2", "f", later(59))).resolves.toEqual({ kind: "full" });
+    await expect(store.getPayout("po_1")).resolves.toMatchObject({ status: "paid" });
+    await expect(store.createPayout("p2", "f", later(60))).resolves.toMatchObject({ kind: "created" });
+    await expect(store.getPayout("po_1")).resolves.toBeNull();
   });
 
   it("keeps payouts beside sessions: one Idempotency-Key may name one of each", async () => {
@@ -97,7 +109,7 @@ describe("MemoryStore", () => {
   });
 
   it("caps payouts on their own: pending ones are never dropped, the oldest settled one is", async () => {
-    const store = new MemoryStore(2);
+    const store = new MemoryStore(2, 0);
     for (const n of [1, 2]) await store.createSession(`s${n}`, "f", session(n));
     for (const n of [1, 2]) await store.createPayout(`p${n}`, "f", payout(n));
     await store.saveEvent(newEvent("payout.paid", "po_1", { id: "evt_po_1", now }));

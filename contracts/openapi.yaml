@@ -719,7 +719,8 @@ components:
       description: |
         Repeat the request after `Retry-After`; nothing has happened. Codes: `overloaded` (any route: too many requests
         are in progress) and, for the two POSTs that create something, `capacity_exceeded` (the provider holds all the
-        sessions or payouts it may, and every one of them is still open or pending, so it has none to drop).
+        sessions or payouts it may, and every one of them is still open, pending or less than an hour old, so it has none
+        to drop).
       headers:
         Retry-After:
           description: Seconds to wait before the request is repeated
