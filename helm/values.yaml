@@ -87,7 +87,8 @@ probes:
     failureThreshold: 3
 
 # Admits the API gateway (the payment page) and the payments pods (the API) to the HTTP port, and Prometheus'
-# namespace to the metrics port; needs a network policy engine in the cluster.
+# namespace to the metrics port, and lets the service out only to payments, the traces and DNS; needs a network policy
+# engine in the cluster.
 networkPolicy:
   enabled: false
   gatewayNamespaceLabels:
@@ -99,6 +100,12 @@ networkPolicy:
   # Selected by its kubernetes.io/metadata.name label, which every namespace carries.
   metrics:
     namespace: monitoring
+  # Ports of the containers, not of the Services: the one in WEBHOOK_URL and the one that takes the traces.
+  egress:
+    paymentsPort: 8080
+    traces:
+      namespace: monitoring
+      port: 4318
 
 # Smoke test of every deploy: asks the readiness endpoint through the Service.
 smokeTest:

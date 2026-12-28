@@ -16,7 +16,11 @@ interface Values {
   tracing: { endpoint: string };
   env: Record<string, string>;
   runtime: { LOG_LEVEL: string };
-  networkPolicy: { enabled: boolean; metrics: { namespace: string } };
+  networkPolicy: {
+    enabled: boolean;
+    metrics: { namespace: string };
+    egress: { paymentsPort: number; traces: { namespace: string; port: number } };
+  };
 }
 
 interface Schema {
@@ -36,7 +40,8 @@ const deployment = chart("templates/deployment.yaml");
 const configmap = chart("templates/configmap.yaml");
 
 /** The ingress rules of the policy template: the text from each "- from:" to the next. */
-const rules = chart("templates/networkpolicy.yaml").split(/^ {4}- from:\n/m).slice(1);
+const [incoming = "", outgoing = ""] = chart("templates/networkpolicy.yaml").split(/^ {2}egress:$/m);
+const rules = incoming.split(/^ {4}- from:\n/m).slice(1);
 const ruleFor = (port: string): string => rules.find((rule) => new RegExp(`^ {8}- port: ${port}$`, "m").test(rule)) ?? "";
 
 describe("the metrics port of the Pod", () => {
@@ -113,8 +118,18 @@ describe("the Secret", () => {
 });
 
 describe("the NetworkPolicy", () => {
-  it("limits who comes in and not where the service goes, so neither webhooks nor traces need a rule", () => {
-    expect(chart("templates/networkpolicy.yaml")).toMatch(/^ {2}policyTypes: \["Ingress"\]$/m);
+  it("limits who comes in and where the service goes, and leaves out the smoke test, which asks from outside", () => {
+    expect(incoming).toMatch(/^ {2}policyTypes: \["Ingress", "Egress"\]$/m);
+    expect(incoming).toContain("{ key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test] }");
+  });
+
+  it("lets the service out to the port of the webhooks, the traces and DNS, and to nothing else", () => {
+    expect(new URL(values.env["WEBHOOK_URL"]!).port).toBe(String(values.networkPolicy.egress.paymentsPort));
+    expect(values.networkPolicy.egress.traces).toEqual({ namespace: "monitoring", port: 4318 });
+    expect(outgoing.match(/^ {4}- to:$/gm)).toHaveLength(3);
+    expect(outgoing).toContain(".Values.networkPolicy.paymentsPodLabels");
+    expect(outgoing).toContain("kubernetes.io/metadata.name: kube-system");
+    expect(outgoing).not.toContain("ipBlock");
   });
 
   it("is off by default and names monitoring as the namespace that scrapes", () => {

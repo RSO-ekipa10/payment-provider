@@ -1,7 +1,9 @@
 {{- if .Values.networkPolicy.enabled }}
-# Who may reach the HTTP port: the API gateway (the payment page), the payments service (the API) and the smoke test Pod
-# of this release. The gateway routes only the prefix /checkout; the API is for payments alone (it also needs the key).
-# The metrics port is for the namespace of Prometheus alone.
+# In: the API gateway (the payment page), the payments service (the API) and the smoke test Pod of this release reach the
+# HTTP port. The gateway routes only the prefix /checkout; the API is for payments alone (it also needs the key). The
+# metrics port is for the namespace of Prometheus alone.
+# Out: webhooks to payments, traces and names. The page that takes a buyer back to the shop is a redirect in the browser,
+# so the service itself never needs the internet. The smoke test asks from outside, so the policy leaves its Pod out.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -12,7 +14,9 @@ spec:
   podSelector:
     matchLabels:
       {{- include "payment-provider.selectorLabels" . | nindent 6 }}
-  policyTypes: ["Ingress"]
+    matchExpressions:
+      - { key: app.kubernetes.io/component, operator: NotIn, values: [smoke-test] }
+  policyTypes: ["Ingress", "Egress"]
   ingress:
     - from:
         - namespaceSelector:
@@ -38,5 +42,31 @@ spec:
               kubernetes.io/metadata.name: {{ .Values.networkPolicy.metrics.namespace | quote }}
       ports:
         - port: metrics
+          protocol: TCP
+  egress:
+    - to:
+        - podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.paymentsPodLabels | nindent 14 }}
+      ports:
+        - port: {{ .Values.networkPolicy.egress.paymentsPort }}
+          protocol: TCP
+    # The traces: any Pod of that namespace, whichever takes them.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.egress.traces.namespace | quote }}
+      ports:
+        - port: {{ .Values.networkPolicy.egress.traces.port }}
+          protocol: TCP
+    # DNS
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+      ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
           protocol: TCP
 {{- end }}

@@ -176,8 +176,8 @@ service of the platform.
   never a message. `tests/tracing.test.ts` looks for all of these in what arrives at a receiver.
 - **No span** for the probes, for `/metrics` and for the sweep.
 - **In the chart** the address is the value `tracing.endpoint`, empty by default and rendered as
-  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. The NetworkPolicy limits only who comes in, so sending needs no rule here;
-  the store may need one that lets this namespace in.
+  `OTEL_EXPORTER_OTLP_ENDPOINT` when it is not. `networkPolicy.egress.traces` names the namespace and the port they may
+  go to; the store may need a rule of its own that lets this namespace in.
 
 ## Shutdown
 
@@ -266,7 +266,8 @@ and pushes it to Docker Hub. The steps live in the organization's shared workflo
 [`deployments`](https://github.com/RSO-ekipa10/deployments), from where Argo CD brings them into the namespace `prod`, runs
 the smoke test and has a failed version taken back. The gateway routes only the prefix `/checkout`
 to this service; the API is for the payments pods alone (the NetworkPolicy, on in prod, admits the gateway and
-those pods to the HTTP port, and the monitoring namespace to the metrics port), and every API call needs the key.
+those pods to the HTTP port, and the monitoring namespace to the metrics port), and every API call needs the key. The same
+policy lets the service itself connect only to payments, to the store of the traces and to DNS (`networkPolicy.egress`).
 
 `PUBLIC_BASE_URL` in `helm/values-prod.yaml` is empty on purpose: the pipeline fills in `https://<public host>` from the
 organization variable `PUBLIC_HOST`. A version without it stops at start with "PUBLIC_BASE_URL is required", so the Pod
