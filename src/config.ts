@@ -60,8 +60,8 @@ export const MAX_SHUTDOWN_DELAY_MS = 15_000;
 /** The shortest secret production accepts. */
 export const MIN_SECRET_LENGTH = 16;
 
-export const LOCAL_API_KEY = "provider-local-api-key"; // hooks:allow local development only
-export const LOCAL_WEBHOOK_SECRET = "provider-local-webhook-secret"; // hooks:allow local development only
+export const LOCAL_API_KEY = "provider-local-api-key"; // local development only
+export const LOCAL_WEBHOOK_SECRET = "provider-local-webhook-secret"; // local development only
 
 export class ConfigError extends Error {
   constructor(readonly problems: readonly string[]) {
